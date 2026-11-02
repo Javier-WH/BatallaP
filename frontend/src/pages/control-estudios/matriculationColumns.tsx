@@ -248,6 +248,7 @@ export const BASE_COLUMN_OPTIONS: ColumnOption[] = [
   { key: 'gender', label: 'Género', group: 'Estudiante' },
   { key: 'status', label: 'Status', group: 'Estudiante' },
   { key: 'birthdate', label: 'Fecha Nacimiento', group: 'Estudiante' },
+  { key: 'age', label: 'Edad', group: 'Estudiante' },
   { key: 'pathology', label: 'Patología', group: 'Estudiante' },
   { key: 'livingWith', label: 'Vive Con', group: 'Estudiante' },
   { key: 'email', label: 'Correo', group: 'Estudiante' },
@@ -1175,9 +1176,16 @@ export function buildColumnDefs(params: BuildColumnDefsParams): (ColDef<Matricul
       resizable: true,
       cellEditor: DatePickerEditor,
       cellEditorPopup: true,
+      // The cell value is the ISO date so the default text comparator sorts
+      // chronologically; valueFormatter renders DD-MM-YYYY for display.
       valueGetter: (p) => {
         if (!p.data?.tempData.birthdate) return '';
-        return p.data.tempData.birthdate.format('DD-MM-YYYY');
+        return p.data.tempData.birthdate.format('YYYY-MM-DD');
+      },
+      valueFormatter: (p) => {
+        if (!p.value) return '';
+        const d = dayjs(p.value, 'YYYY-MM-DD');
+        return d.isValid() ? d.format('DD-MM-YYYY') : String(p.value);
       },
       valueSetter: (p) => {
         if (p.newValue !== p.oldValue && p.data) {
@@ -1186,6 +1194,23 @@ export function buildColumnDefs(params: BuildColumnDefsParams): (ColDef<Matricul
           return true;
         }
         return false;
+      },
+    });
+  }
+
+  if (isCol('age')) {
+    estudianteCols.push({
+      colId: 'age',
+      headerName: 'Edad',
+      width: 75,
+      editable: false,
+      sortable: true,
+      resizable: true,
+      // Completed years; placeholder dates (year <= 1900) count as missing.
+      valueGetter: (p) => {
+        const bd = p.data?.tempData.birthdate;
+        if (!bd || !bd.isValid() || bd.year() <= 1900) return '';
+        return dayjs().diff(bd, 'year');
       },
     });
   }

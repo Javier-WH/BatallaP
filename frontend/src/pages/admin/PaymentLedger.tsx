@@ -198,7 +198,7 @@ function TransactionRow({ txn, index, onCorrect, bucketChargeIds }: {
       <div className="w-24 shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 text-[#6B7280] tabular-nums text-xs py-2">
         {txn.paymentDate ? new Date(txn.paymentDate).toLocaleDateString('en-GB') : '—'}
       </div>
-      <div className="flex-1 @[800px]:flex-none min-w-0 @[800px]:w-32 @[800px]:shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 py-2 text-xs">
+      <div className="flex-1 @[800px]:flex-none min-w-[110px] @[800px]:w-32 @[800px]:shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 py-2 text-xs">
         {METHODS.find(m => m.value === txn.method)?.label ?? txn.method}
       </div>
       <div className="order-5 @[800px]:order-none flex-1 basis-40 min-w-0 @[800px]:flex-none @[800px]:w-36 @[800px]:shrink-0 border-r border-[#E4E6EB] flex flex-col justify-center px-2.5 py-2 tabular-nums font-medium text-[#0F7A45]">
@@ -450,7 +450,7 @@ function MonthDetail({ month, data, monthlyFee, onAddPayment, onCorrectPayment, 
 
   return (
     <div className={`border-b-4 border-[#B9BEC7] border-l-4 bg-[#FAFBFC] ${hasPending ? 'border-l-[#B42318]' : charged > 0 ? 'border-l-[#0F7A45]' : 'border-l-[#B9BEC7]'}`}>
-      <div className={`flex items-center gap-4 px-3 py-2 border-b border-[#E4E6EB] flex-wrap ${hasPending ? 'bg-[#FFF6F4]' : charged > 0 ? 'bg-[#F1F8F3]' : ''}`}>
+      <div className={`flex items-center gap-x-4 gap-y-1 px-3 py-2 border-b border-[#E4E6EB] flex-wrap ${hasPending ? 'bg-[#FFF6F4]' : charged > 0 ? 'bg-[#F1F8F3]' : ''}`}>
         <span className="text-sm font-bold text-[#14181F] uppercase tracking-wide">{title}</span>
         <StateChip pending={pendingTotal} charged={charged} />
         {charged > 0 && (
@@ -461,38 +461,45 @@ function MonthDetail({ month, data, monthlyFee, onAddPayment, onCorrectPayment, 
               : `${charged.toFixed(2)} ${feeCurrency}`}
           </b></span>
         )}
-        {(data?.totalDiscount ?? 0) > 0 && (
-          <span className="text-xs text-[#0F7A45]">Descuento <b className="font-semibold">-{(data!.totalDiscount ?? 0).toFixed(2)} {feeCurrency}</b></span>
-        )}
-        {Object.keys(data?.byCurrency ?? {}).length > 1 ? (
-          <>
+        {/* Row 2: paid (left) + add-payment button (right). */}
+        <div className="basis-full flex items-center gap-x-4 gap-y-1 flex-wrap">
+          {(data?.totalDiscount ?? 0) > 0 && (
+            <span className="text-xs text-[#0F7A45]">Descuento <b className="font-semibold">-{(data!.totalDiscount ?? 0).toFixed(2)} {feeCurrency}</b></span>
+          )}
+          {Object.keys(data?.byCurrency ?? {}).length > 1 ? (
             <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">
               {Object.entries(data!.byCurrency!).map(([c, v]) => `${v.paid.toFixed(2)} ${c}`).join(' + ')}
             </b></span>
-            {Object.entries(data!.byCurrency!).map(([c, v]) => {
-              const r = Math.max(v.charged - v.paid, 0);
-              return r > 0.005 ? <span key={c} className={MISSING_CLS}>Falta <b className="font-bold">{r.toFixed(2)} {c}</b></span> : null;
-            })}
-          </>
-        ) : (
-          <>
-            <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">{paid.toFixed(2)} {feeCurrency}</b></span>
-            {remaining > 0 && <span className={MISSING_CLS}>Falta <b className="font-bold">{remaining.toFixed(2)} {feeCurrency}</b></span>}
-            {overflow > 0 && <span className="text-xs text-[#2F5EA8]">Excedente <b className="font-semibold">{overflow.toFixed(2)} {feeCurrency}</b></span>}
-          </>
+          ) : (
+            <>
+              <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">{paid.toFixed(2)} {feeCurrency}</b></span>
+              {overflow > 0 && <span className="text-xs text-[#2F5EA8]">Excedente <b className="font-semibold">{overflow.toFixed(2)} {feeCurrency}</b></span>}
+            </>
+          )}
+          {charged === 0 && month !== OTHER && (
+            <span className="text-xs text-[#8A5A00]">Sin cobro registrado — cuota esperada: <b>{feeAmount.toFixed(2)} {feeCurrency}</b></span>
+          )}
+          {charged === 0 && month === OTHER && (
+            <span className="text-xs text-[#8A5A00]">Sin deudas de inscripción u otros conceptos.</span>
+          )}
+          <button
+            onClick={onAddPayment}
+            className="ml-auto flex items-center gap-1 text-xs font-semibold text-[#2F5EA8] hover:bg-[#DCE5F7] px-2 py-1 border border-[#B7C7E6]"
+          >
+            <Plus size={13} /> Agregar pago
+          </button>
+        </div>
+        {/* Row 3: the "Falta" chips, one per currency still owed. */}
+        {hasPending && (
+          <div className="basis-full flex items-center gap-x-4 gap-y-1 flex-wrap">
+            {Object.keys(data?.byCurrency ?? {}).length > 1
+              ? Object.entries(data!.byCurrency!).map(([c, v]) => {
+                  const r = Math.max(v.charged - v.paid, 0);
+                  return r > 0.005 ? <span key={c} className={MISSING_CLS}>Falta <b className="font-bold">{r.toFixed(2)} {c}</b></span> : null;
+                })
+              : remaining > 0 && <span className={MISSING_CLS}>Falta <b className="font-bold">{remaining.toFixed(2)} {feeCurrency}</b></span>}
+          </div>
         )}
-        {charged === 0 && month !== OTHER && (
-          <span className="text-xs text-[#8A5A00]">Sin cobro registrado — cuota esperada: <b>{feeAmount.toFixed(2)} {feeCurrency}</b></span>
-        )}
-        {charged === 0 && month === OTHER && (
-          <span className="text-xs text-[#8A5A00]">Sin deudas de inscripción u otros conceptos.</span>
-        )}
-        <button
-          onClick={onAddPayment}
-          className="ml-auto flex items-center gap-1 text-xs font-semibold text-[#2F5EA8] hover:bg-[#DCE5F7] px-2 py-1 border border-[#B7C7E6]"
-        >
-          <Plus size={13} /> Agregar pago
-        </button>
       </div>
       {data?.charges?.length ? (
         <div className="border-b border-[#E4E6EB] bg-white">
@@ -2612,7 +2619,7 @@ export default function PaymentLedger() {
                           {/* Pinned next to the name column and capped to the visible width, so amounts and action buttons never leave the screen. */}
                           <div className="sticky @container" style={{
                             left: NAME_COL,
-                            width: Math.min(tableWidth - NAME_COL, Math.max(dragScroll.viewWidth - NAME_COL, 360)),
+                            width: Math.min(tableWidth - NAME_COL, Math.max(dragScroll.viewWidth - NAME_COL, 480)),
                           }}>
                             {openMonth === OTHER ? (
                               <MonthDetail

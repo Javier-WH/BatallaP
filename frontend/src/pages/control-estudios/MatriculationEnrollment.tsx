@@ -1543,6 +1543,10 @@ const MatriculationEnrollment: React.FC = () => {
         lastName: { header: 'Apellidos', getValue: (r) => r.tempData.lastName || '' },
         gender: { header: 'Género', getValue: (r) => r.tempData.gender === 'M' ? 'Masculino' : r.tempData.gender === 'F' ? 'Femenino' : '' },
         birthdate: { header: 'Fecha Nacimiento', getValue: (r) => r.tempData.birthdate ? r.tempData.birthdate.format('DD/MM/YYYY') : '' },
+        age: { header: 'Edad', getValue: (r) => {
+          const bd = r.tempData.birthdate;
+          return bd && bd.isValid() && bd.year() > 1900 ? String(dayjs().diff(bd, 'year')) : '';
+        }},
         pathology: { header: 'Patología', getValue: (r) => r.tempData.pathology || 'N/A' },
         livingWith: { header: 'Vive Con', getValue: (r) => r.tempData.livingWith || 'N/A' },
         birthState: { header: 'Estado Nacimiento', getValue: (r) => r.tempData.birthState || '' },
