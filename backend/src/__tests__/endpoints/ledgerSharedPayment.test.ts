@@ -2,7 +2,7 @@ import request from 'supertest';
 import app from '@/app';
 import {
   Role, PersonRole, Charge, ExchangeRateType, ExchangeRate, Payment, PaymentAllocation, PaymentAuditLog,
-  GuardianProfile, StudentGuardian, CurrencyDiscount,
+  GuardianProfile, StudentGuardian, CurrencyDiscount, DiscountReason,
 } from '@/models/index';
 import { createTestUser, createAcademicStructure, createTestInscription } from '../helpers/testData';
 
@@ -267,6 +267,47 @@ describe('Ledger: shared payment between students of the same representative', (
     expect(pays[0].paymentGroupId).toBe(pays[1].paymentGroupId);
     const allocs = await PaymentAllocation.findAll();
     expect(allocs.map(a=>[a.paymentId,Number(a.amount)]).sort()).toEqual([[pays[0].id,60],[pays[1].id,60]].sort());
+  });
+
+  const paidOn = async (chargeId: number) =>
+    (await PaymentAllocation.findAll({ where: { chargeId } })).reduce((sum, a) => sum + Number(a.amount), 0);
+
+  it('a discount on one sibling redirects the shared money to the other sibling enrollment, not to his own next month', async () => {
+    const e1 = await enrollment(ins1, 100);
+    const e2 = await enrollment(ins2, 100);
+    const t1 = await tuition(ins1, 'Oct', 55);
+    await shared({ amount: 150 }).expect(201);
+    expect([await paidOn(e1.id), await paidOn(e2.id), await paidOn(t1.id)]).toEqual([100, 50, 0]);
+
+    const reason = await DiscountReason.create({ name: 'Beca compartida' } as any);
+    await agent.post(`/api/ledger/inscriptions/${ins1}/discounts`)
+      .send({ reasonId: reason.id, kind: 'fixed', value: 50, appliesTo: 'matricula' }).expect(201);
+
+    // 150 now covers both enrollments completely (50 net + 100); nothing leaks into October.
+    expect([await paidOn(e1.id), await paidOn(e2.id), await paidOn(t1.id)]).toEqual([50, 100, 0]);
+    const pays = await Payment.findAll({ order: [['id', 'ASC']] });
+    expect(pays.map(x => [x.inscriptionId, Number(x.amount)])).toEqual([[ins1, 50], [ins2, 100]]);
+  });
+
+  it('removing that discount pulls the money back and re-splits the group', async () => {
+    const e1 = await enrollment(ins1, 100);
+    const e2 = await enrollment(ins2, 100);
+    const reason = await DiscountReason.create({ name: 'Beca temporal' } as any);
+    const d = await agent.post(`/api/ledger/inscriptions/${ins1}/discounts`)
+      .send({ reasonId: reason.id, kind: 'fixed', value: 50, appliesTo: 'matricula' }).expect(201);
+    await shared({ amount: 150 }).expect(201);
+    expect([await paidOn(e1.id), await paidOn(e2.id)]).toEqual([50, 100]);
+
+    await agent.delete(`/api/ledger/discounts/${d.body.id}`).expect(200);
+    expect([await paidOn(e1.id), await paidOn(e2.id)]).toEqual([100, 50]);
+  });
+
+  it('shared-students lists only what is due: future months are not counted as debt', async () => {
+    await enrollment(ins2, 100);
+    await tuition(ins2, 'Aug', 55); // far in the future
+    const res = await agent.get(`/api/ledger/inscriptions/${ins1}/shared-students?schoolPeriodId=${structure.period.id}`).expect(200);
+    const other = res.body.find((x: any) => x.inscriptionId === ins2);
+    expect(other.pending.EUR).toBe(100);
   });
 });
 

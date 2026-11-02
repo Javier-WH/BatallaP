@@ -629,12 +629,14 @@ export type SharedPaymentPayload = Omit<PaymentPayload, 'inscriptionId' | 'charg
   scope?: 'auto' | 'tuition' | 'item';
   /** Edited shares; they must add up to `amount`. Omit to use the priority plan. */
   portions?: { inscriptionId: number; amount: number }[];
+  /** True when the portions were typed by hand: the split then stays fixed instead of being re-balanced automatically. */
+  manualSplit?: boolean;
 };
 
 /** Re-splits a payment: single→shared, reshuffled group, or group→single. Portions must add up to the operation total. */
 export async function reSharePayment(
   id: number,
-  body: { portions: { inscriptionId: number; amount: number }[]; reason: string; applyTo?: 'single' | 'group' },
+  body: { portions: { inscriptionId: number; amount: number }[]; reason: string; applyTo?: 'single' | 'group'; locked?: boolean },
 ): Promise<{ message: string }> {
   const { data } = await api.post(`/ledger/payments/${id}/re-share`, body);
   return data;

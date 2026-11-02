@@ -33,11 +33,12 @@ interface PaymentAttributes {
   paymentGroupId: string | null;       // rows of one physical payment shared by several students
   paymentDate: Date;           // when the payment was made
   allocationScope: string | null;      // how the payment was targeted: auto|tuition|item|charge|month|oneTime
+  splitLocked: boolean;                // shared payment whose split was set by hand: never re-planned automatically
   notes: string | null;
 }
 
 interface PaymentCreationAttributes
-  extends Optional<PaymentAttributes, 'id' | 'feeId' | 'sellableItemId' | 'chargeId' | 'month' | 'amountVES' | 'exchangeRate' | 'debtPeriodId' | 'equivalent' | 'equivalentCurrency' | 'atPar' | 'reference' | 'bank' | 'account' | 'registeredByPersonId' | 'clientRequestId' | 'dedupeKey' | 'paymentGroupId' | 'allocationScope' | 'notes'> {}
+  extends Optional<PaymentAttributes, 'id' | 'feeId' | 'sellableItemId' | 'chargeId' | 'month' | 'amountVES' | 'exchangeRate' | 'debtPeriodId' | 'equivalent' | 'equivalentCurrency' | 'atPar' | 'reference' | 'bank' | 'account' | 'registeredByPersonId' | 'clientRequestId' | 'dedupeKey' | 'paymentGroupId' | 'allocationScope' | 'splitLocked' | 'notes'> {}
 
 class Payment extends Model<PaymentAttributes, PaymentCreationAttributes>
   implements PaymentAttributes {
@@ -66,6 +67,7 @@ class Payment extends Model<PaymentAttributes, PaymentCreationAttributes>
   public paymentGroupId!: string | null;
   public paymentDate!: Date;
   public allocationScope!: string | null;
+  public splitLocked!: boolean;
   public notes!: string | null;
 
   public readonly createdAt!: Date;
@@ -188,6 +190,11 @@ Payment.init(
     allocationScope: {
       type: DataTypes.STRING(20),
       allowNull: true,
+    },
+    splitLocked: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
     },
     notes: {
       type: DataTypes.TEXT,

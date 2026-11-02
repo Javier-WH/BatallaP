@@ -8,7 +8,7 @@ import {
 } from '@/models/index';
 import { DISCOUNT_KINDS, DISCOUNT_SCOPES } from '@/models/InscriptionDiscount';
 import { appliesAtPar, buildDedupeKey, normalizePaymentFields } from '@/services/paymentRulesService';
-import { distributePayment, checkTargetOrder, pendingByCharge, planSharedPayment, releaseOverpaidAllocations, rebalanceAllocations, rebuildAllocations, AllocationPart, AllocationTarget } from '@/services/paymentAllocationService';
+import { distributePayment, checkTargetOrder, pendingByCharge, planSharedPayment, releaseOverpaidAllocations, rebalanceAllocations, rebuildAllocations, replanSharedGroups, rebalanceWithGroups, applyDistribution, AllocationPart, AllocationTarget } from '@/services/paymentAllocationService';
 import { randomUUID } from 'crypto';
 import { applyDiscountsToCharges, DiscountRule } from '@/services/discountService';
 import { getBillingMonths, monthCodeFromDate, resolveEntryMonth } from '@/services/billingCalendarService';
@@ -743,7 +743,7 @@ const validateDiscount = async (
 const rebalanceAfterDiscount = async (inscriptionId: number) => {
   const t = await sequelize.transaction();
   try {
-    await rebalanceAllocations(inscriptionId, t);
+    await rebalanceWithGroups([inscriptionId], t);
     await t.commit();
   } catch (e) {
     await t.rollback();
@@ -1001,6 +1001,7 @@ export const createPayment = async (req: Request, res: Response) => {
       transaction: t,
     });
     if (laterPayment) await rebuildAllocations(Number(inscriptionId), t);
+    await replanSharedGroups([Number(inscriptionId)], t);
     await t.commit();
     } catch (e) {
       await t.rollback();
@@ -1100,11 +1101,21 @@ export const getSharedStudents = async (req: Request, res: Response) => {
         || (cur.schoolPeriodId !== viewedPeriodId && ins.schoolPeriodId > cur.schoolPeriodId)) chosen.set(ins.personId, ins);
     }
 
+    // "Debe" counts what is DUE: months after the current one (of the viewed period, when it is the active
+    // one) are not owed yet. Month-less debts and those of other periods always count.
+    const viewedPeriod = await SchoolPeriod.findByPk(viewedPeriodId);
+    const viewedMonths = getBillingMonths(viewedPeriod ?? {}) as string[];
+    const currentMonth = monthCodeFromDate(new Date()) as string;
+    const dueUpTo = viewedPeriod?.status === 'activo' && viewedMonths.includes(currentMonth) ? currentMonth : null;
+    const isDue = (c: { month?: string | null; schoolPeriodId: number }) =>
+      !dueUpTo || !c.month || c.schoolPeriodId !== viewedPeriodId
+      || viewedMonths.indexOf(c.month) <= viewedMonths.indexOf(dueUpTo);
+
     const out = [];
     for (const ins of chosen.values()) {
       const pending: Record<string, number> = {};
       for (const row of await pendingByCharge(ins.id)) {
-        if (row.remaining > 0.005) pending[row.charge.currency] = Math.round(((pending[row.charge.currency] ?? 0) + row.remaining) * 100) / 100;
+        if (row.remaining > 0.005 && isDue(row.charge)) pending[row.charge.currency] = Math.round(((pending[row.charge.currency] ?? 0) + row.remaining) * 100) / 100;
       }
       const hasDebt = Object.keys(pending).length > 0;
       if (ins.withdrawnAt && !hasDebt) continue;
@@ -1163,7 +1174,7 @@ export const createSharedPayment = async (req: Request, res: Response) => {
   try {
     const {
       inscriptionIds, schoolPeriodId, amount, currency, method, reference, bank, account,
-      paymentDate, notes, clientRequestId, allowDuplicate, scope, portions: manualPortions,
+      paymentDate, notes, clientRequestId, allowDuplicate, scope, portions: manualPortions, manualSplit,
     } = req.body;
     const ids: number[] = Array.isArray(inscriptionIds) ? [...new Set<number>(inscriptionIds.map(Number).filter(Boolean))] : [];
     if (ids.length < 2 || !schoolPeriodId || !(Number(amount) > 0) || !currency) {
@@ -1253,6 +1264,7 @@ export const createSharedPayment = async (req: Request, res: Response) => {
           paymentGroupId: groupId,
           paymentDate: payDate,
           allocationScope: scope ?? 'auto',
+          splitLocked: manualSplit !== false && Array.isArray(manualPortions) && manualPortions.length > 0,
           notes: fields.notes,
         }, { transaction: t });
         const parts = await distributePayment(payment, target, { transaction: t });
@@ -1275,6 +1287,8 @@ export const createSharedPayment = async (req: Request, res: Response) => {
         });
         if (later) await rebuildAllocations(insId, t);
       }
+      // Other shared payments of these students adapt to the new money.
+      await replanSharedGroups(shares.map(x => x.inscriptionId), t);
       await t.commit();
     } catch (e) {
       await t.rollback();
@@ -1402,21 +1416,6 @@ async function allocatePayment(args: {
 }
 
 // ── Payment distribution over debts ──
-
-/** Writes the distribution's summary back onto the payment's compatibility fields. */
-async function applyDistribution(payment: Payment, parts: AllocationPart[], transaction?: Transaction) {
-  const currencies = [...new Set(parts.map(x => x.currency))];
-  const periods = [...new Set(parts.map(x => x.periodId))];
-  const months = [...new Set(parts.map(x => x.month))];
-  await payment.update({
-    chargeId: parts.length === 1 ? parts[0].chargeId : null,
-    month: months.length === 1 ? months[0] : null,
-    debtPeriodId: periods.length === 1 ? periods[0] : payment.schoolPeriodId,
-    equivalent: currencies.length === 1 ? Math.round(parts.reduce((sum, x) => sum + x.amount - x.bonus, 0) * 100) / 100 : null,
-    equivalentCurrency: currencies.length === 1 ? currencies[0] : null,
-    atPar: parts.some(x => x.atPar),
-  }, { transaction });
-}
 
 /** Whether the inscription still owes at least one sellable-item charge. */
 async function hasPendingItemCharge(inscriptionId: number): Promise<boolean> {
@@ -1572,6 +1571,8 @@ export const createCharge = async (req: Request, res: Response) => {
       active: true,
     });
 
+    // A new debt may sit before debts already paid: money (also of shared payments) re-flows in order.
+    await rebalanceAfterDiscount(Number(inscriptionId));
     return res.status(201).json(charge);
   } catch (error) {
     console.error('[createCharge] Error:', error);
@@ -1622,6 +1623,13 @@ export const bulkCreateCharges = async (req: Request, res: Response) => {
       dueDate: c.dueDate ? new Date(c.dueDate) : null,
       active: true,
     })), { transaction: t });
+
+    // Only students that already have payments need their money re-flowed.
+    const withPayments = await Payment.findAll({
+      where: { inscriptionId: { [Op.in]: [...new Set(charges.map(c => Number(c.inscriptionId)))] } },
+      attributes: ['inscriptionId'], group: ['inscriptionId'], transaction: t,
+    });
+    await rebalanceWithGroups(withPayments.map(w => w.inscriptionId), t);
 
     await t.commit();
     return res.status(201).json({ created: created.length });
@@ -1701,6 +1709,7 @@ export const deletePayment = async (req: Request, res: Response) => {
     for (const insId of new Set(resolved.rows.map(r => r.inscriptionId))) {
       await rebuildAllocations(insId, t);
     }
+    await replanSharedGroups([...new Set(resolved.rows.map(r => r.inscriptionId))], t);
     await t.commit();
     // Deleting a payment may reopen a debt — the hold only lifts automatically.
     for (const row of resolved.rows) await clearPapersHoldIfSettled(row.inscriptionId);
@@ -1818,6 +1827,7 @@ export const movePayment = async (req: Request, res: Response) => {
     for (const insId of touched) {
       await rebuildAllocations(insId, t);
     }
+    await replanSharedGroups([...touched], t);
     await t.commit();
 
     for (const id of touched) await clearPapersHoldIfSettled(id);
@@ -1877,6 +1887,8 @@ export const reSharePayment = async (req: Request, res: Response) => {
     }
 
     const groupId = portions.length > 1 ? (payment.paymentGroupId ?? randomUUID()) : null;
+    // The split was typed by hand: keep it fixed unless the user asks to let the system keep it balanced.
+    const locked = req.body?.locked !== false;
     const rate = Number(payment.exchangeRate ?? 0) || null;
     const performer = (req.session as any)?.user?.personId ?? null;
     const touched = new Set<number>(resolved.rows.map(r => r.inscriptionId));
@@ -1896,7 +1908,7 @@ export const reSharePayment = async (req: Request, res: Response) => {
           amount: portion.amount,
           amountVES: rate != null ? r2(portion.amount * rate) : null,
           chargeId: null, month: null, debtPeriodId: null, equivalent: null, equivalentCurrency: null, atPar: false,
-          paymentGroupId: groupId, dedupeKey: null, clientRequestId: i === 0 ? row.clientRequestId : null,
+          paymentGroupId: groupId, splitLocked: locked && portions.length > 1, dedupeKey: null, clientRequestId: i === 0 ? row.clientRequestId : null,
         }, { transaction: t });
         replayIds.push(row.id);
         await PaymentAuditLog.create({
@@ -1912,6 +1924,7 @@ export const reSharePayment = async (req: Request, res: Response) => {
           method: source.method, reference: source.reference, bank: source.bank, account: source.account,
           registeredByPersonId: source.registeredByPersonId, paymentGroupId: groupId,
           paymentDate: source.paymentDate, notes: source.notes, allocationScope: source.allocationScope ?? 'auto',
+          splitLocked: locked,
         } as any, { transaction: t });
         replayIds.push(created.id);
         await PaymentAuditLog.create({
@@ -1932,6 +1945,7 @@ export const reSharePayment = async (req: Request, res: Response) => {
     }
 
     for (const insId of touched) await rebuildAllocations(insId, t, replayIds);
+    await replanSharedGroups([...touched], t);
     await t.commit();
     for (const insId of touched) await clearPapersHoldIfSettled(insId);
     return res.json({ message: 'Reparto del pago actualizado' });
@@ -2132,6 +2146,7 @@ export const deleteCharge = async (req: Request, res: Response) => {
     }
     const inscriptionId = charge.inscriptionId;
     await charge.destroy();
+    await rebalanceAfterDiscount(inscriptionId);
     await clearPapersHoldIfSettled(inscriptionId);
     return res.json({ message: 'Deuda eliminada' });
   } catch (error) {

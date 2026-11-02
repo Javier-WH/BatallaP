@@ -454,7 +454,12 @@ function MonthDetail({ month, data, monthlyFee, onAddPayment, onCorrectPayment, 
         <span className="text-sm font-bold text-[#14181F] uppercase tracking-wide">{title}</span>
         <StateChip pending={pendingTotal} charged={charged} />
         {charged > 0 && (
-          <span className="text-xs text-[#6B7280]">{month === OTHER ? 'Total' : 'Cuota'} <b className="text-[#14181F] font-semibold">{charged.toFixed(2)} {feeCurrency}</b></span>
+          <span className="text-xs text-[#6B7280]">{month === OTHER ? 'Total' : 'Cuota'} <b className="text-[#14181F] font-semibold">
+            {/* Debts in different currencies are never added together: one amount per currency. */}
+            {Object.keys(data?.byCurrency ?? {}).length > 1
+              ? Object.entries(data!.byCurrency!).map(([c, v]) => `${v.charged.toFixed(2)} ${c}`).join(' + ')
+              : `${charged.toFixed(2)} ${feeCurrency}`}
+          </b></span>
         )}
         {(data?.totalDiscount ?? 0) > 0 && (
           <span className="text-xs text-[#0F7A45]">Descuento <b className="font-semibold">-{(data!.totalDiscount ?? 0).toFixed(2)} {feeCurrency}</b></span>
@@ -1407,7 +1412,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
         ...form,
         clientRequestId: requestId,
         shared: sharedActive && portions
-          ? { inscriptionIds: sharedIds, portions: portions.map(p => ({ inscriptionId: p.inscriptionId, amount: Number(portionAmount(p)) })) }
+          ? { inscriptionIds: sharedIds, manual: !!portionEdits, portions: portions.map(p => ({ inscriptionId: p.inscriptionId, amount: Number(portionAmount(p)) })) }
           : undefined,
       });
     } finally {
@@ -2049,6 +2054,7 @@ export default function PaymentLedger() {
           clientRequestId: form.clientRequestId,
           allowDuplicate: allowDuplicate || undefined,
           portions: form.shared.portions,
+          manualSplit: !!form.shared.manual,
         });
         setPaymentModal(null);
         setFlash(`Pago de ${form.amount} ${form.currency} registrado y repartido entre ${result.payments.length} estudiantes`);

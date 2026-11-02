@@ -11,7 +11,7 @@
  * charge's currency. Whatever exceeds every targeted debt stays on the last
  * debt as an excess (credit), so no money is lost.
  */
-import { Transaction } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import { Charge, Payment, PaymentAllocation, SchoolPeriod } from '@/models/index';
 import { getBillingMonths } from '@/services/billingCalendarService';
 import { appliesAtPar } from '@/services/paymentRulesService';
@@ -74,6 +74,21 @@ const sortKeyOf = (
   ];
 };
 
+
+/** Writes a distribution's summary back onto the payment's compatibility fields (chargeId, month, equivalent…). */
+export async function applyDistribution(payment: Payment, parts: AllocationPart[], transaction?: Transaction): Promise<void> {
+  const currencies = [...new Set(parts.map(x => x.currency))];
+  const periods = [...new Set(parts.map(x => x.periodId))];
+  const months = [...new Set(parts.map(x => x.month))];
+  await payment.update({
+    chargeId: parts.length === 1 ? parts[0].chargeId : null,
+    month: months.length === 1 ? months[0] : null,
+    debtPeriodId: periods.length === 1 ? periods[0] : payment.schoolPeriodId,
+    equivalent: currencies.length === 1 ? Math.round(parts.reduce((sum, x) => sum + x.amount - x.bonus, 0) * 100) / 100 : null,
+    equivalentCurrency: currencies.length === 1 ? currencies[0] : null,
+    atPar: parts.some(x => x.atPar),
+  }, { transaction });
+}
 
 export interface AllocationPart {
   chargeId: number;
@@ -381,9 +396,17 @@ export async function rebuildAllocations(inscriptionId: number, transaction?: Tr
   const hadAllocations = new Set([...existing.map(a => a.paymentId), ...forcePaymentIds]);
   await PaymentAllocation.destroy({ where: { paymentId: paymentIds }, transaction });
 
+  // Payments recorded before the scope column: a payment pointing at an ITEM charge was an item
+  // purchase; anything else (even one that landed on a single charge) flowed in debt order.
+  const itemChargeIds = new Set(
+    (await Charge.findAll({
+      where: { id: payments.map(p => p.chargeId).filter((c): c is number => c != null), type: 'item' },
+      attributes: ['id'], transaction,
+    })).map(c => c.id),
+  );
   const targetFor = (p: Payment): AllocationTarget => {
     const scope = p.allocationScope
-      ?? (p.sellableItemId ? 'item' : p.chargeId ? 'charge' : 'auto'); // payments before the scope column
+      ?? (p.sellableItemId || (p.chargeId != null && itemChargeIds.has(p.chargeId)) ? 'item' : 'auto');
     switch (scope) {
       case 'item': return { kind: 'item', chargeId: p.chargeId ?? undefined };
       case 'charge': return p.chargeId ? { kind: 'charge', chargeId: p.chargeId } : { kind: 'auto' };
@@ -398,8 +421,81 @@ export async function rebuildAllocations(inscriptionId: number, transaction?: Tr
   const replayIds = payments.filter(p => hadAllocations.has(p.id)).map(p => p.id);
   for (const p of payments) {
     if (!hadAllocations.has(p.id)) continue;
-    await distributePayment(p, targetFor(p), { transaction, excludePaymentIds: replayIds });
+    const parts = await distributePayment(p, targetFor(p), { transaction, excludePaymentIds: replayIds });
+    if (parts.length) await applyDistribution(p, parts, transaction);
   }
+}
+
+/**
+ * Re-plans every shared payment (one transfer split between several students) that touches the
+ * given inscriptions. Whenever a discount, debt or payment changes, the group's money is split
+ * again by the shared priority (each student's enrollment before anybody's tuition): a discount
+ * on one sibling frees money that goes to the other sibling's enrollment instead of spilling
+ * onto the first one's next month. A student left with nothing to pay is dropped from the group.
+ * Returns every inscription whose allocations were rebuilt.
+ */
+export async function replanSharedGroups(inscriptionIds: number[], transaction?: Transaction): Promise<number[]> {
+  if (inscriptionIds.length === 0) return [];
+  const seeds = await Payment.findAll({
+    where: { inscriptionId: inscriptionIds, paymentGroupId: { [Op.ne]: null } },
+    attributes: ['paymentGroupId'], transaction,
+  });
+  const groupIds = [...new Set(seeds.map(p => p.paymentGroupId as string))];
+  const touched = new Set<number>();
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+
+  for (const gid of groupIds) {
+    const rows = await Payment.findAll({ where: { paymentGroupId: gid }, order: [['id', 'ASC']], transaction });
+    if (rows.length === 0) continue;
+    rows.forEach(r => touched.add(r.inscriptionId));
+    if (rows.length < 2) { await rows[0].update({ paymentGroupId: null }, { transaction }); continue; }
+    // A split typed by hand stays exactly as the user set it (the money still re-flows inside each student).
+    if (rows.some(r => r.splitLocked)) continue;
+
+    const head = rows[0];
+    const total = r2(rows.reduce((s, r) => s + Number(r.amount), 0));
+    const scope = head.allocationScope === 'item' ? 'item' : head.allocationScope === 'tuition' ? 'tuition' : 'auto';
+    const plan = await planSharedPayment({
+      inscriptionIds: rows.map(r => r.inscriptionId), currency: head.currency, amount: total,
+      payDate: head.paymentDate, schoolPeriodId: head.schoolPeriodId, scope,
+      excludePaymentIds: rows.map(r => r.id), transaction,
+    });
+    const rate = Number(head.exchangeRate ?? 0) || null;
+    for (const row of rows) {
+      const share = plan.find(p => p.inscriptionId === row.inscriptionId)?.amount ?? 0;
+      if (share <= 0.005) { await PaymentAllocation.destroy({ where: { paymentId: row.id }, transaction }); await row.destroy({ transaction }); continue; }
+      if (Math.abs(share - Number(row.amount)) < 0.005) continue;
+      await row.update({
+        amount: share, amountVES: rate != null ? r2(share * rate) : null,
+        chargeId: null, month: null, debtPeriodId: null, equivalent: null, equivalentCurrency: null, atPar: false,
+      }, { transaction });
+    }
+    const left = await Payment.findAll({ where: { paymentGroupId: gid }, attributes: ['id'], transaction });
+    if (left.length === 1) await Payment.update({ paymentGroupId: null }, { where: { id: left[0].id }, transaction });
+  }
+
+  const ids = [...touched];
+  const groupPaymentIds = ids.length
+    ? (await Payment.findAll({ where: { inscriptionId: ids, paymentGroupId: { [Op.ne]: null } }, attributes: ['id'], transaction })).map(p => p.id)
+    : [];
+  for (const id of ids) await rebuildAllocations(id, transaction, groupPaymentIds);
+  return ids;
+}
+
+/** Spill/fill each inscription, then re-plan the shared payments around them (discount/debt/payment changed). */
+export async function rebalanceWithGroups(inscriptionIds: number[], transaction?: Transaction): Promise<void> {
+  const mates = inscriptionIds.length
+    ? await Payment.findAll({
+        where: { inscriptionId: inscriptionIds, paymentGroupId: { [Op.ne]: null } }, attributes: ['paymentGroupId'], transaction,
+      })
+    : [];
+  const groupIds = [...new Set(mates.map(m => m.paymentGroupId as string))];
+  const matePayments = groupIds.length
+    ? await Payment.findAll({ where: { paymentGroupId: groupIds }, attributes: ['inscriptionId'], transaction })
+    : [];
+  const all = [...new Set([...inscriptionIds, ...matePayments.map(m => m.inscriptionId)])];
+  for (const id of all) await rebalanceAllocations(id, transaction);
+  await replanSharedGroups(all, transaction);
 }
 
 export interface SharedPortion {
@@ -427,9 +523,12 @@ export async function planSharedPayment(args: {
   /** Period of the payment: where the currency discount is looked up. */
   schoolPeriodId?: number;
   scope?: 'auto' | 'tuition' | 'item';
+  /** Payments (e.g. the group being re-planned) whose allocations must not count as already paid. */
+  excludePaymentIds?: number[];
   transaction?: Transaction;
 }): Promise<SharedPortion[]> {
   const { inscriptionIds, currency, payDate, scope, transaction } = args;
+  const excluded = args.excludePaymentIds ?? [];
   const resolver = makeRateResolver(transaction);
   const rate = async (cur: string) => (await resolver.vesPerUnit(cur, payDate)) ?? 1;
   const payRate = await rate(currency);
@@ -441,7 +540,7 @@ export async function planSharedPayment(args: {
   type Entry = { insIdx: number; charge: Charge; key: SortKey; rem: number; par: boolean };
   const entries: Entry[] = [];
   for (let insIdx = 0; insIdx < inscriptionIds.length; insIdx++) {
-    const ctx = await orderedContext(inscriptionIds[insIdx], [], [], transaction);
+    const ctx = await orderedContext(inscriptionIds[insIdx], excluded, excluded, transaction);
     if (!ctx) continue;
     for (const { charge } of ctx.ordered) {
       if (scope === 'item' && charge.type !== 'item') continue;

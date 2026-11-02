@@ -80,6 +80,8 @@ export default function PaymentCorrectionModal({ txn, mode, studentName, schoolP
   const resharePool = (others.length > 0 && applyTo === 'group')
     ? others.reduce((s, o) => s + Number(o.amount), 0) + Number(txn.amount)
     : Number(txn.amount);
+  // true = keep the typed split as is; false = let the system keep it balanced when debts/discounts change.
+  const [keepFixed, setKeepFixed] = useState(true);
   const [portions, setPortions] = useState<{ inscriptionId: number; name: string; amount: string }[]>([]);
   const reshareSum = portions.reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const reshareOk = isReshare && portions.length > 0
@@ -137,6 +139,7 @@ export default function PaymentCorrectionModal({ txn, mode, studentName, schoolP
           portions: portions.map(p => ({ inscriptionId: p.inscriptionId, amount: Number(p.amount) })),
           reason: reason.trim(),
           applyTo: others.length > 0 ? applyTo! : undefined,
+          locked: keepFixed,
         });
         onDone(`Reparto del pago #${txn.id} actualizado`);
       } else {
@@ -302,6 +305,15 @@ export default function PaymentCorrectionModal({ txn, mode, studentName, schoolP
                 options={options.filter(o => !portions.some(p => p.inscriptionId === o.inscriptionId)).map(o => ({ value: o.inscriptionId, label: optionLabel(o) }))}
               />
             </div>
+            {portions.length > 1 && (
+              <label className="flex items-start gap-2 mt-2 text-xs cursor-pointer">
+                <input type="checkbox" className="mt-0.5" checked={keepFixed} onChange={e => setKeepFixed(e.target.checked)} />
+                <span>
+                  <b className="font-semibold">Mantener este reparto fijo.</b>{' '}
+                  <span className="text-slate-500">Si lo desmarcas, el sistema volverá a repartir este pago por prioridad cada vez que cambien deudas, descuentos o pagos de estos estudiantes.</span>
+                </span>
+              </label>
+            )}
             <div className={`mt-1 text-right text-xs font-semibold ${reshareOk ? 'text-emerald-700' : 'text-red-700'}`}>
               Suma: {reshareSum.toFixed(2)} de {resharePool.toFixed(2)} {txn.currency}
             </div>
