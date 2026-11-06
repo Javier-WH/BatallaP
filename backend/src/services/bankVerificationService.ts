@@ -6,17 +6,33 @@
  * The bank keeps server-side sessions (idle timeout) and rejects a second
  * login while one is alive. We therefore keep ONE browser session warm and
  * reuse it across verifications; we only log in again when the bank shows the
- * login form again. Credentials come from env (BVC_USER / BVC_PASS) — never
- * from the repo. Queries are read-only and serialized.
+ * login form again. Credentials come from the `bank_connections` row the
+ * caller passes in (configured at /master/verificacion) — never from the repo
+ * or .env. Queries are read-only and serialized.
+ *
+ * This file also owns the types and the provider catalog shared by every bank
+ * flow (BankMovement, PaymentCheckInput/Result, BANK_PROVIDERS). The Banco de
+ * Venezuela flow lives in bdvVerificationService.ts; bankVerificationController
+ * dispatches to one or the other by `BankConnection.provider`.
+ *
+ * Matching here uses the data BVC shows in each movement: reference (last
+ * digits), payer cédula, issuing bank code and date (±1 day). Rows of
+ * "Movimientos del día" carry no date, so they match any requested date.
  */
 import puppeteer, { Browser, Page } from 'puppeteer';
 
 const VOL_URL = 'https://vol.venezolano.com';
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-/** Banks with a verification flow. 'natural' = web scraping; 'juridica' = bank API (future). */
+/**
+ * Banks with a verification flow, offered by the configuration screen.
+ * 'natural' = web scraping of the online banking; 'juridica' = bank API
+ * (future). To add a bank: implement its flow in its own service, add it here,
+ * and dispatch to it in bankVerificationController.verifyPayment.
+ */
 export const BANK_PROVIDERS = [
   { key: 'bvc_natural', name: 'Banco Venezolano de Crédito', accountType: 'natural' as const, needsCredentials: true },
+  { key: 'bdv_natural', name: 'Banco de Venezuela', accountType: 'natural' as const, needsCredentials: true },
 ];
 
 export interface BankMovement {

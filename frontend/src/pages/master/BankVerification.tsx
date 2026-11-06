@@ -16,6 +16,7 @@ interface BankConnection {
   label: string;
   username: string | null;
   hasPassword: boolean;
+  accountKind?: 'ahorro' | 'corriente' | null;
   active: boolean;
 }
 interface BankProvider { key: string; name: string; accountType: 'natural' | 'juridica'; needsCredentials: boolean; }
@@ -48,6 +49,7 @@ const BankVerification: React.FC = () => {
   const [formLabel, setFormLabel] = useState('');
   const [formUser, setFormUser] = useState('');
   const [formPass, setFormPass] = useState('');
+  const [formKind, setFormKind] = useState<'ahorro' | 'corriente' | null>(null);
   const [cfgError, setCfgError] = useState('');
 
   const loadConnections = () => api.get<BankConnection[]>('/bank-verification/connections')
@@ -60,14 +62,17 @@ const BankVerification: React.FC = () => {
   }, []);
 
   const activeConns = connections.filter(c => c.active);
-  const canVerify = !!connectionId && /^\d{4}$/.test(last4) && cedula.trim().length >= 6;
+  const verifyProvider = activeConns.find(c => c.id === connectionId)?.provider;
+  // BDV's movement table does not expose the payer's cédula, so it stays optional.
+  const cedulaOptional = verifyProvider === 'bdv_natural';
+  const canVerify = !!connectionId && /^\d{4}$/.test(last4) && (cedulaOptional || cedula.trim().length >= 6);
 
   const verify = async () => {
     setLoading(true); setResult(null); setError('');
     try {
       const { data } = await api.post<VerificationResult>('/bank-verification/verify', {
         connectionId, bankCode, last4, cedula: cedula.trim(), date: date?.format('YYYY-MM-DD'),
-      }, { timeout: 120000 });
+      }, { timeout: 300000 });
       setResult(data);
     } catch (err: any) {
       setError(err?.response?.data?.message || 'Error al verificar el pago');
@@ -80,6 +85,7 @@ const BankVerification: React.FC = () => {
     setFormLabel(conn?.label ?? '');
     setFormUser(conn?.username ?? '');
     setFormPass('');
+    setFormKind(conn?.accountKind ?? null);
     setCfgError('');
     setFormOpen(true);
   };
@@ -87,6 +93,7 @@ const BankVerification: React.FC = () => {
   const closeEditor = () => {
     setEditing(null);
     setFormProvider(undefined);
+    setFormKind(null);
     setCfgError('');
     setFormOpen(false);
   };
@@ -94,8 +101,8 @@ const BankVerification: React.FC = () => {
   const saveConnection = async () => {
     setCfgError('');
     try {
-      const payload = { provider: formProvider, label: formLabel.trim(), username: formUser.trim(), password: formPass };
-      if (editing) await api.put(`/bank-verification/connections/${editing.id}`, { label: payload.label, username: payload.username, password: formPass || undefined });
+      const payload = { provider: formProvider, label: formLabel.trim(), username: formUser.trim(), password: formPass, accountKind: formKind };
+      if (editing) await api.put(`/bank-verification/connections/${editing.id}`, { label: payload.label, username: payload.username, password: formPass || undefined, accountKind: formKind });
       else await api.post('/bank-verification/connections', payload);
       closeEditor();
       loadConnections();
@@ -154,7 +161,7 @@ const BankVerification: React.FC = () => {
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-500 mb-1">Cédula del pagador</label>
-            <InputNumber className="w-full" placeholder="18894410" controls={false}
+            <InputNumber className="w-full" placeholder={cedulaOptional ? 'BDV no la valida (opcional)' : '18894410'} controls={false}
               value={cedula ? Number(cedula) : null} onChange={v => setCedula(v == null ? '' : String(v))} />
           </div>
           <div>
@@ -167,8 +174,13 @@ const BankVerification: React.FC = () => {
           {loading ? 'Consultando banca en línea…' : 'Verificar'}
         </Button>
         {loading && (
-          <div className="mt-3 flex items-center gap-2 text-slate-500 text-sm">
-            <Spin size="small" /> Esto puede tardar hasta un minuto mientras se consulta la cuenta.
+          <div className="mt-4 flex flex-col items-center gap-3 border border-slate-200 bg-slate-50 py-8 px-4 text-center">
+            <Spin size="large" />
+            <div className="text-slate-700 font-semibold">Verificando el pago en el banco…</div>
+            <div className="text-slate-500 text-sm">
+              Estamos consultando los movimientos de la cuenta. Si hay otras verificaciones en curso, la suya
+              se procesa en cuanto llegue su turno; no cierre esta ventana.
+            </div>
           </div>
         )}
         {error && <Alert type="error" showIcon className="mt-4" message={error} />}
@@ -232,7 +244,7 @@ const BankVerification: React.FC = () => {
                 >
                   <List.Item.Meta
                     title={<span>{c.label} <Tag color={c.accountType === 'natural' ? 'blue' : 'purple'}>{c.accountType === 'natural' ? 'Natural' : 'Jurídica'}</Tag></span>}
-                    description={`${providers.find(p => p.key === c.provider)?.name ?? c.provider} · Usuario: ${c.username ?? '—'} · Clave: ${c.hasPassword ? '••••••' : 'sin configurar'}`}
+                    description={`${providers.find(p => p.key === c.provider)?.name ?? c.provider} · Usuario: ${c.username ?? '—'} · Clave: ${c.hasPassword ? '••••••' : 'sin configurar'}${c.accountKind ? ` · Cuenta ${c.accountKind === 'corriente' ? 'corriente' : 'de ahorro'}` : ''}`}
                   />
                 </List.Item>
               )}
@@ -249,6 +261,16 @@ const BankVerification: React.FC = () => {
               value={formProvider} onChange={setFormProvider} disabled={!!editing}
               options={providers.map(p => ({ value: p.key, label: `${p.name} — ${p.accountType === 'natural' ? 'Natural' : 'Jurídica'}` }))}
             />
+            {formProvider === 'bdv_natural' && (
+              <>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">Cuenta a consultar</label>
+                <Select
+                  className="w-full mb-3" placeholder="Todas las cuentas" allowClear
+                  value={formKind} onChange={v => setFormKind(v ?? null)}
+                  options={[{ value: 'corriente', label: 'Cuenta corriente' }, { value: 'ahorro', label: 'Cuenta de ahorro' }]}
+                />
+              </>
+            )}
             <label className="block text-xs font-semibold text-slate-500 mb-1">Nombre de la conexión</label>
             <Input className="mb-3" placeholder="Ej. Cuenta corriente principal" value={formLabel} onChange={e => setFormLabel(e.target.value)} />
             {selectedProvider?.needsCredentials !== false && (
