@@ -23,6 +23,7 @@ import {
   releasePapers,
   listInscriptionDiscounts,
   createInscriptionDiscount,
+  settleInscriptionDiscount,
   updateInscriptionDiscount,
   deleteInscriptionDiscount,
   deliverItemUnits,
@@ -50,6 +51,7 @@ router.get('/withdrawn-students', searchWithdrawnStudents);
 // Declared BEFORE the generic /:schoolPeriodId/:gradeId/:sectionId route, which would swallow the GET.
 router.get('/inscriptions/:id/discounts', listInscriptionDiscounts);
 router.post('/inscriptions/:id/discounts', createInscriptionDiscount);
+router.post('/inscriptions/:id/discounts/settle', settleInscriptionDiscount);
 router.put('/discounts/:id', updateInscriptionDiscount);
 router.delete('/discounts/:id', deleteInscriptionDiscount);
 

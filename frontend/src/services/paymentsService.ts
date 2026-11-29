@@ -523,9 +523,30 @@ export interface DeliveryReportRow {
   deliveredBy: string | null;
 }
 
+/** One discount granted in the window, with the money it waives per debt currency. */
+export interface DiscountReportRow {
+  id: number;
+  createdAt: string;
+  student: string;
+  document: string | null;
+  gradeName: string | null;
+  sectionName: string | null;
+  reasonName: string;
+  kind: 'percent' | 'fixed';
+  value: number;
+  appliesTo: 'mensualidad' | 'matricula' | 'todo';
+  fromMonth: string | null;
+  toMonth: string | null;
+  note: string | null;
+  createdById: number | null;
+  createdBy: string | null;
+  amounts: Record<string, number>;
+}
+
 export interface PaymentsReport {
   rows: PaymentReportRow[];
   deliveries: DeliveryReportRow[];
+  discounts: DiscountReportRow[];
   registrants: { id: number; name: string }[];
   /** True when the row cap was hit — narrow the date range. */
   truncated: boolean;
@@ -741,6 +762,26 @@ export async function createInscriptionDiscount(inscriptionId: number, payload: 
   return data;
 }
 
+export interface SettleDiscountPayload {
+  reasonId: number;
+  /** 'enrollment' = the whole enrollment package; 'month' = that month's mensualidad. */
+  target: 'enrollment' | 'month';
+  month?: string;
+  note?: string | null;
+  /** Only compute the amount that would be waived. */
+  dryRun?: boolean;
+}
+
+export interface SettlePreview { dryRun: true; amount: number; currency: string; label: string }
+
+/** Waives exactly what is still owed on the enrollment or a month (a snapshot fixed discount). */
+export async function settleInscriptionDiscount(inscriptionId: number, payload: SettleDiscountPayload & { dryRun: true }): Promise<SettlePreview>;
+export async function settleInscriptionDiscount(inscriptionId: number, payload: SettleDiscountPayload): Promise<any>;
+export async function settleInscriptionDiscount(inscriptionId: number, payload: SettleDiscountPayload): Promise<any> {
+  const { data } = await api.post(`/ledger/inscriptions/${inscriptionId}/discounts/settle`, payload);
+  return data;
+}
+
 export async function deleteInscriptionDiscount(id: number): Promise<void> {
   await api.delete(`/ledger/discounts/${id}`);
 }
@@ -759,6 +800,8 @@ export interface ChargePayload {
   dueDate?: string;
   /** Units bought (items only); deliveries are tracked per unit. */
   quantity?: number;
+  /** Opt-in: re-flow money already allocated so existing payments cover this debt. */
+  redistribute?: boolean;
 }
 
 export async function createCharge(payload: ChargePayload): Promise<any> {
@@ -766,8 +809,8 @@ export async function createCharge(payload: ChargePayload): Promise<any> {
   return data;
 }
 
-export async function bulkCreateCharges(charges: ChargePayload[]): Promise<{ created: number }> {
-  const { data } = await api.post<{ created: number }>('/ledger/charges/bulk', { charges });
+export async function bulkCreateCharges(charges: ChargePayload[], redistribute = false): Promise<{ created: number }> {
+  const { data } = await api.post<{ created: number }>('/ledger/charges/bulk', { charges, redistribute });
   return data;
 }
 

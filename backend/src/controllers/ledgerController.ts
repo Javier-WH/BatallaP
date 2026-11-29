@@ -11,6 +11,7 @@ import { appliesAtPar, buildDedupeKey, normalizePaymentFields } from '@/services
 import { distributePayment, checkTargetOrder, pendingByCharge, planSharedPayment, releaseOverpaidAllocations, rebalanceAllocations, rebuildAllocations, replanSharedGroups, rebalanceWithGroups, applyDistribution, AllocationPart, AllocationTarget } from '@/services/paymentAllocationService';
 import { randomUUID } from 'crypto';
 import { applyDiscountsToCharges, DiscountRule } from '@/services/discountService';
+import { discountSavings } from '@/services/discountReportService';
 import { getBillingMonths, monthCodeFromDate, resolveEntryMonth } from '@/services/billingCalendarService';
 import { pickEffective, resolveEnrollmentPlan } from '@/services/feeResolverService';
 import { planPeriodChargeSync, applyChargeSyncPlan, summarizeChargeSyncPlan } from '@/services/chargeSyncService';
@@ -721,7 +722,8 @@ const discountView = (d: any) => ({
 /** Validates a discount payload against the period billing window; returns an error message or null. */
 const validateDiscount = async (
   data: { reasonId: any; kind: any; value: any; appliesTo: any; fromMonth?: any; toMonth?: any },
-  period: SchoolPeriod | null
+  period: SchoolPeriod | null,
+  options: { skipReason?: boolean } = {}
 ): Promise<string | null> => {
   const months = getBillingMonths(period ?? {}) as string[];
   const value = Number(data.value);
@@ -734,6 +736,7 @@ const validateDiscount = async (
   if (data.fromMonth && data.toMonth && months.indexOf(data.fromMonth) > months.indexOf(data.toMonth)) {
     return 'El mes inicial no puede ser posterior al mes final';
   }
+  if (options.skipReason) return null;
   const reason = await DiscountReason.findByPk(Number(data.reasonId));
   if (!reason || !reason.active) return 'Motivo de descuento inválido o inactivo';
   return null;
@@ -792,6 +795,72 @@ export const createInscriptionDiscount = async (req: Request, res: Response) => 
   } catch (error) {
     console.error('[createInscriptionDiscount] Error:', error);
     return res.status(500).json({ message: 'Error al crear el descuento' });
+  }
+};
+
+/**
+ * POST /ledger/inscriptions/:id/discounts/settle
+ * Body: { reasonId, target: 'enrollment' | 'month', month?, note?, dryRun? }
+ *
+ * Extraordinary case: treat one thing as paid by waiving exactly what is still owed on it.
+ * It is stored as an ordinary FIXED discount whose value is the pending amount at this moment
+ * (a snapshot — it does not follow later fee changes), so it shows in the discounts list, can be
+ * deleted to bring the debt back, and counts in the discounts summary. Money already paid is untouched.
+ *  - 'month': the month's mensualidad (fixed rule limited to that month).
+ *  - 'enrollment': the whole enrollment package (pooled fixed "Solo inscripción" rule).
+ * `dryRun` only returns the amount that would be waived.
+ */
+export const settleInscriptionDiscount = async (req: Request, res: Response) => {
+  try {
+    const inscription = await Inscription.findByPk(Number(req.params.id));
+    if (!inscription) return res.status(404).json({ message: 'Inscripción no encontrada' });
+    const period = await SchoolPeriod.findByPk(inscription.schoolPeriodId);
+    const { reasonId, target, month, note, dryRun } = req.body ?? {};
+    if (target !== 'enrollment' && target !== 'month') return res.status(400).json({ message: 'Indique qué completar: la inscripción o un mes' });
+    if (target === 'month' && !month) return res.status(400).json({ message: 'Indique el mes a completar' });
+
+    const rule = target === 'month'
+      ? { appliesTo: 'mensualidad' as const, fromMonth: String(month), toMonth: String(month) }
+      : { appliesTo: 'matricula' as const, fromMonth: null, toMonth: null };
+    // A preview only needs the amount, so it does not require a reason yet.
+    const error = await validateDiscount({ reasonId, kind: 'fixed', value: 1, ...rule }, period, { skipReason: dryRun === true });
+    if (error) return res.status(400).json({ message: error });
+
+    const label = target === 'month' ? `el mes ${month}` : 'la inscripción';
+    const inPeriod = (await pendingByCharge(inscription.id)).filter(p => p.charge.schoolPeriodId === inscription.schoolPeriodId);
+    const scope = inPeriod.filter(p => (target === 'month'
+      ? p.charge.type === 'mensualidad' && p.charge.month === month
+      : !p.charge.month && ['matricula', 'gastos_administrativos', 'mensualidad'].includes(p.charge.type)));
+    const pending = scope.filter(p => p.remaining > 0.005);
+    if (pending.length === 0) return res.status(400).json({ message: `Ya ${target === 'month' ? 'el mes' : 'la inscripción'} no tiene saldo pendiente` });
+
+    const currencies = [...new Set(pending.map(p => p.charge.currency))];
+    if (currencies.length > 1) return res.status(400).json({ message: `Hay saldo pendiente en varias monedas en ${label}: no se puede completar con un solo descuento` });
+    if (target === 'month' && pending.length > 1) return res.status(400).json({ message: `Hay varias mensualidades pendientes en ${label}: revise las deudas del mes` });
+    // The pooled enrollment rule only covers the currency of the package's first charge.
+    if (target === 'enrollment') {
+      const first = [...scope].sort((a, b) => ['matricula', 'gastos_administrativos', 'mensualidad'].indexOf(a.charge.type) - ['matricula', 'gastos_administrativos', 'mensualidad'].indexOf(b.charge.type) || a.charge.id - b.charge.id)[0];
+      if (first.charge.currency !== currencies[0]) return res.status(400).json({ message: 'La inscripción mezcla monedas: no se puede completar con un solo descuento' });
+    }
+    const amount = Math.round(pending.reduce((s, p) => s + p.remaining, 0) * 100) / 100;
+    const currency = currencies[0];
+    if (dryRun === true) return res.json({ dryRun: true, amount, currency, label });
+
+    const created = await InscriptionDiscount.create({
+      inscriptionId: inscription.id,
+      reasonId: Number(reasonId),
+      kind: 'fixed',
+      value: amount,
+      ...rule,
+      note: `Saldo pendiente de ${label} completado (${amount.toFixed(2)} ${currency})${note ? ` — ${String(note).trim()}` : ''}`,
+      active: true,
+      createdByPersonId: (req.session as any)?.user?.personId ?? null,
+    });
+    await rebalanceAfterDiscount(inscription.id);
+    return res.status(201).json(discountView(created));
+  } catch (error) {
+    console.error('[settleInscriptionDiscount] Error:', error);
+    return res.status(500).json({ message: 'Error al completar el saldo con un descuento' });
   }
 };
 
@@ -1520,6 +1589,7 @@ export const createCharge = async (req: Request, res: Response) => {
     const {
       inscriptionId, schoolPeriodId, feeId, sellableItemId,
       type, month, description, amount, currency, amountVES, dueDate, quantity,
+      redistribute,
     } = req.body;
 
     if (!inscriptionId || !schoolPeriodId || !type || !description || amount === undefined || !currency) {
@@ -1571,8 +1641,13 @@ export const createCharge = async (req: Request, res: Response) => {
       active: true,
     });
 
-    // A new debt may sit before debts already paid: money (also of shared payments) re-flows in order.
-    await rebalanceAfterDiscount(Number(inscriptionId));
+    // Redistribution of money already allocated is opt-in: only when the caller
+    // asks for it (`redistribute: true`) do existing payments re-flow in debt
+    // order into the new charge. Otherwise the charge starts unpaid and only
+    // future payments cover it.
+    if (redistribute === true) {
+      await rebalanceAfterDiscount(Number(inscriptionId));
+    }
     return res.status(201).json(charge);
   } catch (error) {
     console.error('[createCharge] Error:', error);
@@ -1624,12 +1699,15 @@ export const bulkCreateCharges = async (req: Request, res: Response) => {
       active: true,
     })), { transaction: t });
 
-    // Only students that already have payments need their money re-flowed.
-    const withPayments = await Payment.findAll({
-      where: { inscriptionId: { [Op.in]: [...new Set(charges.map(c => Number(c.inscriptionId)))] } },
-      attributes: ['inscriptionId'], group: ['inscriptionId'], transaction: t,
-    });
-    await rebalanceWithGroups(withPayments.map(w => w.inscriptionId), t);
+    // Re-flowing money already allocated is opt-in (`redistribute: true`):
+    // without it the new debts start unpaid and existing allocations stay put.
+    if (req.body.redistribute === true) {
+      const withPayments = await Payment.findAll({
+        where: { inscriptionId: { [Op.in]: [...new Set(charges.map(c => Number(c.inscriptionId)))] } },
+        attributes: ['inscriptionId'], group: ['inscriptionId'], transaction: t,
+      });
+      await rebalanceWithGroups(withPayments.map(w => w.inscriptionId), t);
+    }
 
     await t.commit();
     return res.status(201).json({ created: created.length });
@@ -2108,15 +2186,73 @@ export const getPaymentsReport = async (req: Request, res: Response) => {
       };
     });
 
-    // One staff dropdown for both: whoever registered a payment or handed over an item.
+    // Discounts granted in the same window (active ones only: an inactive rule waives nothing), with the money each waives.
+    const discountWhere: any = { active: true };
+    if (from || to) {
+      discountWhere.createdAt = {
+        ...(from ? { [Op.gte]: new Date(`${from}T00:00:00.000-04:00`) } : {}),
+        ...(to ? { [Op.lte]: new Date(`${to}T23:59:59.999-04:00`) } : {}),
+      };
+    }
+    const discountRows = await InscriptionDiscount.findAll({
+      where: discountWhere,
+      include: [
+        { model: DiscountReason, as: 'reason', attributes: ['id', 'name'] },
+        {
+          model: Inscription, as: 'inscription', attributes: ['id', 'schoolPeriodId'],
+          ...(schoolPeriodId ? { where: { schoolPeriodId: Number(schoolPeriodId) } } : {}),
+          include: [
+            { model: Person, as: 'student', attributes: ['id', 'firstName', 'lastName', 'document'] },
+            { model: Grade, as: 'grade', attributes: ['id', 'name'] },
+            { model: Section, as: 'section', attributes: ['id', 'name'] },
+          ],
+        },
+      ],
+      order: [['createdAt', 'DESC'], ['id', 'DESC']],
+      limit: REPORT_ROW_LIMIT + 1,
+    });
+    const discountsTruncated = discountRows.length > REPORT_ROW_LIMIT;
+    const shownDiscounts = discountRows.slice(0, REPORT_ROW_LIMIT);
+    const savings = await discountSavings(shownDiscounts);
+    const grantors = new Map<number, string>();
+    const grantorIds = [...new Set(shownDiscounts.map(d => d.createdByPersonId).filter((v): v is number => v != null))];
+    if (grantorIds.length) {
+      (await Person.findAll({ where: { id: grantorIds }, attributes: ['id', 'firstName', 'lastName'] }))
+        .forEach(p => grantors.set(p.id, `${p.firstName} ${p.lastName}`));
+    }
+    const discounts = shownDiscounts.map((d: any) => {
+      const student = d.inscription?.student;
+      return {
+        id: d.id,
+        createdAt: d.createdAt,
+        student: student ? `${student.lastName}, ${student.firstName}` : '—',
+        document: student?.document ?? null,
+        gradeName: d.inscription?.grade?.name ?? null,
+        sectionName: d.inscription?.section?.name ?? null,
+        reasonName: d.reason?.name ?? '—',
+        kind: d.kind,
+        value: Number(d.value),
+        appliesTo: d.appliesTo,
+        fromMonth: d.fromMonth,
+        toMonth: d.toMonth,
+        note: d.note ?? null,
+        createdById: d.createdByPersonId ?? null,
+        createdBy: d.createdByPersonId != null ? grantors.get(d.createdByPersonId) ?? null : null,
+        /** Money this discount waives, per debt currency. */
+        amounts: savings.get(d.id) ?? {},
+      };
+    });
+
+    // One staff dropdown for all: whoever registered a payment, handed over an item or granted a discount.
     const registrants = [...new Map([
       ...rows.filter(r => r.registeredById != null).map(r => [r.registeredById, { id: r.registeredById, name: r.registeredBy }] as const),
       ...deliveries.filter(d => d.deliveredById != null).map(d => [d.deliveredById, { id: d.deliveredById, name: d.deliveredBy }] as const),
+      ...discounts.filter(d => d.createdById != null && d.createdBy).map(d => [d.createdById, { id: d.createdById, name: d.createdBy }] as const),
     ]).values()].sort((a, b) => String(a.name).localeCompare(String(b.name), 'es'));
 
     return res.json({
-      rows, deliveries, registrants,
-      truncated: truncated || deliveriesTruncated, limit: REPORT_ROW_LIMIT,
+      rows, deliveries, discounts, registrants,
+      truncated: truncated || deliveriesTruncated || discountsTruncated, limit: REPORT_ROW_LIMIT,
     });
   } catch (error) {
     console.error('[getPaymentsReport] Error:', error);

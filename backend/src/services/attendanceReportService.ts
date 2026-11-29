@@ -443,7 +443,14 @@ export async function getStudentDayReport(params: { inscriptionId: number; date:
   });
 }
 
-/** Name / document search over active inscriptions of a period. Every word must match. */
+/**
+ * Name / document search over active inscriptions of a period. Every word must match.
+ * One row per STUDENT: a student with pending subjects also holds a second inscription in the
+ * auxiliary "Materia Pendiente" section of the grade that subject belongs to (created by the
+ * period closure). It carries no scheduled charges and showing both makes the pickers list the
+ * student twice, so the REGULAR inscription is preferred; the MP one is only used when it is
+ * the only one. Ties keep the most recent inscription.
+ */
 export async function searchStudents(schoolPeriodId: number, q: string) {
   const words = q.trim().split(/\s+/).filter(w => w.length > 0).slice(0, 5);
   if (words.length === 0) return [];
@@ -463,7 +470,13 @@ export async function searchStudents(schoolPeriodId: number, q: string) {
     limit: 20,
     subQuery: false,
   });
-  return (list as any[])
+  const mp = (ins: any) => ins.section?.isMateriaPendiente === true ? 1 : 0;
+  const latestByPerson = new Map<number, any>();
+  for (const ins of list as any[]) {
+    const cur = latestByPerson.get(ins.personId);
+    if (!cur || mp(ins) < mp(cur) || (mp(ins) === mp(cur) && ins.id > cur.id)) latestByPerson.set(ins.personId, ins);
+  }
+  return [...latestByPerson.values()]
     .sort((a, b) => compareStudents(a.student ?? {}, b.student ?? {}))
     .map(toReportStudent);
 }

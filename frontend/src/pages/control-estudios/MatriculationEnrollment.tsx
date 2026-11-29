@@ -1364,23 +1364,33 @@ const MatriculationEnrollment: React.FC = () => {
     ];
   }, [contextMenuState.rowId, matriculations, viewStatus, canManageVisibility]);
 
-  const handleGuardianSelected = useCallback((guardian: GuardianProfileResponse) => {
+  // The vínculo chosen in the modal decides where the person lands: mother/father
+  // fill that parent's bucket (they ARE the parent, acting as representative);
+  // every other vínculo goes to the generic representative bucket with its type.
+  const handleGuardianSelected = useCallback((guardian: GuardianProfileResponse, relationship?: string) => {
     if (contextMenuState.rowId === null) return;
     const rowId = contextMenuState.rowId;
 
     const row = matriculations.find(r => r.id === rowId);
     if (!row) return;
 
-    let newType: RepresentativeType = 'other';
-    const isMother = row.tempData.mother?.document === guardian.document && row.tempData.mother?.documentType === guardian.documentType;
-    const isFather = row.tempData.father?.document === guardian.document && row.tempData.father?.documentType === guardian.documentType;
-    if (isMother) newType = 'mother';
-    else if (isFather) newType = 'father';
+    let newType: RepresentativeType;
+    if (relationship && ['mother', 'father', 'sibling', 'grandparent', 'uncle_aunt', 'other'].includes(relationship)) {
+      newType = relationship as RepresentativeType;
+    } else {
+      // Legacy fallback (no vínculo chosen): infer from matching parent documents.
+      newType = 'other';
+      const isMother = row.tempData.mother?.document === guardian.document && row.tempData.mother?.documentType === guardian.documentType;
+      const isFather = row.tempData.father?.document === guardian.document && row.tempData.father?.documentType === guardian.documentType;
+      if (isMother) newType = 'mother';
+      else if (isFather) newType = 'father';
+    }
 
     const nextTempData: TempData = { ...row.tempData, representativeType: newType };
-    if (newType === 'other') {
-      nextTempData.representative = { ...guardian, id: guardian.id };
-    }
+    const profile = { ...guardian, id: guardian.id };
+    if (newType === 'mother') nextTempData.mother = profile;
+    else if (newType === 'father') nextTempData.father = profile;
+    else nextTempData.representative = profile;
 
     setMatriculations(prev => prev.map(r => (r.id === rowId ? { ...r, tempData: nextTempData } : r)));
 
@@ -2598,6 +2608,7 @@ const MatriculationEnrollment: React.FC = () => {
         visible={guardianModalVisible}
         onCancel={() => setGuardianModalVisible(false)}
         onSelect={handleGuardianSelected}
+        askRelationship
       />
 
       {editStudentRowId !== null && (() => {

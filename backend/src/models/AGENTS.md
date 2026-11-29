@@ -31,6 +31,8 @@
 
 ## Constraints importantes
 
+- `Inscription.escolaridad` es **solo visual/informativa** — jamás filtrar ni discriminar lógica con ella (hay filas viejas inconsistentes). La inscripción auxiliar de materia pendiente se identifica por `Section.isMateriaPendiente` en su sección.
+
 - `StudentGuardian`: UNIQUE(`studentId`, `relationship`). Ver `docs/flows/enrollment.md` sección "Manejo de representantes".
 - `PeriodGradeSection` / `PeriodGradeSubject`: PKs compuestas.
 - `GuardianProfile`: UNIQUE(`documentType`, `document`).

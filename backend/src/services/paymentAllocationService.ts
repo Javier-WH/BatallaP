@@ -482,7 +482,12 @@ export async function replanSharedGroups(inscriptionIds: number[], transaction?:
   return ids;
 }
 
-/** Spill/fill each inscription, then re-plan the shared payments around them (discount/debt/payment changed). */
+/**
+ * Replays each inscription's payments FIFO, then re-plans the shared payments around them (discount/debt/payment changed).
+ * It must be a replay, not an incremental spill/fill: those steps move money from the CURRENT map, so adding a discount
+ * and deleting it again never returned to the starting map (debts drifted up or down, with several currencies/rates).
+ * A replay depends only on the current payments and debts, so the same state always yields the same allocations.
+ */
 export async function rebalanceWithGroups(inscriptionIds: number[], transaction?: Transaction): Promise<void> {
   const mates = inscriptionIds.length
     ? await Payment.findAll({
@@ -494,7 +499,7 @@ export async function rebalanceWithGroups(inscriptionIds: number[], transaction?
     ? await Payment.findAll({ where: { paymentGroupId: groupIds }, attributes: ['inscriptionId'], transaction })
     : [];
   const all = [...new Set([...inscriptionIds, ...matePayments.map(m => m.inscriptionId)])];
-  for (const id of all) await rebalanceAllocations(id, transaction);
+  for (const id of all) await rebuildAllocations(id, transaction);
   await replanSharedGroups(all, transaction);
 }
 

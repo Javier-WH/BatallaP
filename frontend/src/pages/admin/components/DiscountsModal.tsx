@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, Table, Button, Form, Select, InputNumber, Input, Popconfirm, Tag, Divider, message } from 'antd';
+import { Modal, Table, Button, Form, Select, InputNumber, Input, Popconfirm, Tag, Divider, Alert, message } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import {
-  listDiscountReasons, createInscriptionDiscount, deleteInscriptionDiscount,
+  listDiscountReasons, createInscriptionDiscount, deleteInscriptionDiscount, settleInscriptionDiscount,
   type DiscountReason, type LedgerDiscount, type LedgerStudent,
 } from '@/services/paymentsService';
 import { MONTH_NAMES } from '@/utils/billingMonths';
@@ -33,6 +33,8 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
   const kind = Form.useWatch('kind', form);
+  const settleTarget = Form.useWatch('settleTarget', form);
+  const [preview, setPreview] = useState<{ text: string; ok: boolean } | null>(null);
 
   useEffect(() => {
     if (!student) return;
@@ -43,15 +45,37 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
       .catch(() => message.error('Error al cargar los motivos de descuento'));
   }, [student?.inscriptionId]);
 
+  // "Completar saldo": show what is still owed on the chosen target before waiving it.
+  useEffect(() => {
+    setPreview(null);
+    if (!student || kind !== 'settle' || !settleTarget) return;
+    let cancelled = false;
+    const isMonth = settleTarget !== 'enrollment';
+    settleInscriptionDiscount(student.inscriptionId, {
+      reasonId: 0, target: isMonth ? 'month' : 'enrollment', month: isMonth ? settleTarget : undefined, dryRun: true,
+    })
+      .then(r => { if (!cancelled) setPreview({ ok: true, text: `Se descontarán ${r.amount.toLocaleString('es-VE', { minimumFractionDigits: 2 })} ${r.currency}, lo que falta por pagar en ${r.label}.` }); })
+      .catch(err => { if (!cancelled) setPreview({ ok: false, text: err?.response?.data?.message || 'No se pudo calcular el saldo pendiente' }); });
+    return () => { cancelled = true; };
+  }, [student?.inscriptionId, student?.discounts?.length, kind, settleTarget]);
+
   if (!student) return null;
 
   const monthOptions = months.map(m => ({ value: m, label: MONTH_NAMES[m] }));
+  const settleOptions = [{ value: 'enrollment', label: 'Inscripción (matrícula, gastos y mensualidad incluida)' }, ...monthOptions.map(o => ({ value: o.value, label: `Mensualidad de ${o.label}` }))];
 
   const handleAdd = async () => {
     try {
       const values = await form.validateFields();
       setSaving(true);
-      await createInscriptionDiscount(student.inscriptionId, values);
+      if (values.kind === 'settle') {
+        const isMonth = values.settleTarget !== 'enrollment';
+        await settleInscriptionDiscount(student.inscriptionId, {
+          reasonId: values.reasonId, target: isMonth ? 'month' : 'enrollment', month: isMonth ? values.settleTarget : undefined, note: values.note,
+        });
+      } else {
+        await createInscriptionDiscount(student.inscriptionId, values);
+      }
       message.success('Descuento aplicado');
       form.resetFields();
       form.setFieldsValue({ kind: 'percent', appliesTo: 'todo' });
@@ -113,29 +137,45 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
             notFoundContent="No hay motivos activos. Créelos en Configuración de Pagos."
           />
         </Form.Item>
-        <div style={{ display: 'flex', gap: 12 }}>
-          <Form.Item name="kind" label="Tipo" style={{ flex: 1 }} rules={[{ required: true }]}>
-            <Select options={[{ value: 'percent', label: 'Porcentaje (%)' }, { value: 'fixed', label: 'Monto fijo por cobro' }]} />
-          </Form.Item>
-          <Form.Item name="value" label={kind === 'fixed' ? 'Monto' : 'Porcentaje'} style={{ flex: 1 }} rules={[{ required: true, message: 'Indique el valor' }]}>
-            <InputNumber min={0.01} max={kind === 'fixed' ? undefined : 100} step={kind === 'fixed' ? 1 : 5} style={{ width: '100%' }} addonAfter={kind === 'fixed' ? undefined : '%'} />
-          </Form.Item>
-        </div>
-        <Form.Item name="appliesTo" label="Aplica a" rules={[{ required: true }]}>
-          <Select options={Object.entries(SCOPE_LABEL).map(([value, label]) => ({ value, label }))} />
+        <Form.Item name="kind" label="Tipo" rules={[{ required: true }]}>
+          <Select options={[
+            { value: 'percent', label: 'Porcentaje (%)' },
+            { value: 'fixed', label: 'Monto fijo por cobro' },
+            { value: 'settle', label: 'Completar saldo pendiente (caso extraordinario)' },
+          ]} />
         </Form.Item>
-        <div style={{ display: 'flex', gap: 12 }}>
-          <Form.Item name="fromMonth" label="Desde el mes" style={{ flex: 1 }} tooltip="Vacío = desde el inicio del período. La inscripción solo se descuenta si el descuento rige desde el inicio.">
-            <Select allowClear placeholder="Desde el inicio" options={monthOptions} />
-          </Form.Item>
-          <Form.Item name="toMonth" label="Hasta el mes" style={{ flex: 1 }} tooltip="Vacío = hasta el final del período.">
-            <Select allowClear placeholder="Hasta el final" options={monthOptions} />
-          </Form.Item>
-        </div>
+        {kind === 'settle' ? (
+          <>
+            <Form.Item
+              name="settleTarget" label="Qué dar por pagado" rules={[{ required: true, message: 'Seleccione la inscripción o el mes' }]}
+              tooltip="Se crea un descuento por el monto exacto que falta hoy. No cambia si luego se modifica el costo; si lo elimina, la deuda vuelve."
+            >
+              <Select placeholder="Inscripción o mes" options={settleOptions} />
+            </Form.Item>
+            {preview && <Alert style={{ marginBottom: 16 }} type={preview.ok ? 'info' : 'warning'} showIcon message={preview.text} />}
+          </>
+        ) : (
+          <>
+            <Form.Item name="value" label={kind === 'fixed' ? 'Monto' : 'Porcentaje'} rules={[{ required: true, message: 'Indique el valor' }]}>
+              <InputNumber min={0.01} max={kind === 'fixed' ? undefined : 100} step={kind === 'fixed' ? 1 : 5} style={{ width: '100%' }} addonAfter={kind === 'fixed' ? undefined : '%'} />
+            </Form.Item>
+            <Form.Item name="appliesTo" label="Aplica a" rules={[{ required: true }]}>
+              <Select options={Object.entries(SCOPE_LABEL).map(([value, label]) => ({ value, label }))} />
+            </Form.Item>
+            <div style={{ display: 'flex', gap: 12 }}>
+              <Form.Item name="fromMonth" label="Desde el mes" style={{ flex: 1 }} tooltip="Vacío = desde el inicio del período. La inscripción solo se descuenta si el descuento rige desde el inicio.">
+                <Select allowClear placeholder="Desde el inicio" options={monthOptions} />
+              </Form.Item>
+              <Form.Item name="toMonth" label="Hasta el mes" style={{ flex: 1 }} tooltip="Vacío = hasta el final del período.">
+                <Select allowClear placeholder="Hasta el final" options={monthOptions} />
+              </Form.Item>
+            </div>
+          </>
+        )}
         <Form.Item name="note" label="Nota (opcional)">
           <Input.TextArea rows={2} placeholder="Ej.: Tercer hermano inscrito" />
         </Form.Item>
-        <Button type="primary" icon={<PlusOutlined />} loading={saving} onClick={handleAdd}>
+        <Button type="primary" icon={<PlusOutlined />} loading={saving} disabled={kind === 'settle' && preview?.ok === false} onClick={handleAdd}>
           Aplicar descuento
         </Button>
       </Form>

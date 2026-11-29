@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { X, Printer, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
-import { getPaymentsReport, type PaymentReportRow, type DeliveryReportRow, type PaymentsReport } from '@/services/paymentsService';
+import { getPaymentsReport, type PaymentReportRow, type DeliveryReportRow, type DiscountReportRow, type PaymentsReport } from '@/services/paymentsService';
+import { MONTH_NAMES } from '@/utils/billingMonths';
 import DmyDateInput from './DmyDateInput';
 import { PAYMENT_METHODS, PAYMENT_CURRENCIES, formatTotals } from '../paymentMethods';
 
 type SortKey = 'date' | 'student' | 'user' | 'method' | 'amount';
-type View = 'all' | 'payments' | 'deliveries';
+type View = 'all' | 'payments' | 'deliveries' | 'discounts';
 
 const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtDate = (d: string) => new Date(d).toLocaleDateString('en-GB');
@@ -32,7 +33,7 @@ const PRESETS: { key: string; label: string; range: () => [string, string] }[] =
  * the debt currency, each at the rate of its own payment date (`equivalent`).
  * Item deliveries add, per staff member, how many hand-overs and units.
  */
-function summarize(rows: PaymentReportRow[], deliveries: DeliveryReportRow[] = []) {
+function summarize(rows: PaymentReportRow[], deliveries: DeliveryReportRow[] = [], discounts: DiscountReportRow[] = []) {
   const byCurrency: Record<string, number> = {};
   const byUser = new Map<string, { count: number; byCurrency: Record<string, number>; deliveries: number; units: number }>();
   const vesEquivalent: Record<string, number> = {};
@@ -51,6 +52,18 @@ function summarize(rows: PaymentReportRow[], deliveries: DeliveryReportRow[] = [
     e.byCurrency[r.currency] = (e.byCurrency[r.currency] ?? 0) + r.amount;
     byUser.set(u, e);
   }
+  // Money waived by discounts ("lost"), per debt currency and per reason.
+  const discountByCurrency: Record<string, number> = {};
+  const discountByReason = new Map<string, { count: number; byCurrency: Record<string, number> }>();
+  for (const d of discounts) {
+    const r = discountByReason.get(d.reasonName) ?? { count: 0, byCurrency: {} };
+    r.count += 1;
+    for (const [cur, amt] of Object.entries(d.amounts)) {
+      discountByCurrency[cur] = (discountByCurrency[cur] ?? 0) + amt;
+      r.byCurrency[cur] = (r.byCurrency[cur] ?? 0) + amt;
+    }
+    discountByReason.set(d.reasonName, r);
+  }
   for (const d of deliveries) {
     const u = d.deliveredBy ?? 'Sin registro';
     const e = entry(u);
@@ -59,7 +72,8 @@ function summarize(rows: PaymentReportRow[], deliveries: DeliveryReportRow[] = [
     byUser.set(u, e);
   }
   return {
-    byCurrency, vesEquivalent, vesWithoutEquivalent,
+    byCurrency, vesEquivalent, vesWithoutEquivalent, discountByCurrency,
+    discountByReason: [...discountByReason.entries()].sort((a, b) => a[0].localeCompare(b[0], 'es')),
     deliveryUnits: deliveries.reduce((n, d) => n + d.quantity, 0),
     byUser: [...byUser.entries()].sort((a, b) => a[0].localeCompare(b[0], 'es')),
   };
@@ -78,6 +92,14 @@ const equivalentText = (r: PaymentReportRow) => {
 const allocText = (r: PaymentReportRow) =>
   r.allocations.map(a => `${money(a.amount)} ${a.currency ?? ''} ${a.description ?? ''}${a.month ? ` (${a.month})` : ''}`.trim()).join('; ');
 
+const SCOPE_TEXT: Record<string, string> = { todo: 'Mensualidad e inscripción', mensualidad: 'Mensualidades', matricula: 'Inscripción' };
+const discountValueText = (d: DiscountReportRow) => (d.kind === 'percent' ? `${d.value}%` : `${money(d.value)} por cobro`);
+const discountRangeText = (d: DiscountReportRow) => {
+  if (!d.fromMonth && !d.toMonth) return 'Todo el período';
+  return `${d.fromMonth ? `Desde ${MONTH_NAMES[d.fromMonth] ?? d.fromMonth}` : 'Desde el inicio'}${d.toMonth ? ` hasta ${MONTH_NAMES[d.toMonth] ?? d.toMonth}` : ''}`;
+};
+const discountAmountText = (d: DiscountReportRow) => formatTotals(d.amounts) || '—';
+
 const referenceText = (r: PaymentReportRow) =>
   [r.reference, r.bank, r.account].filter(Boolean).join(' · ');
 
@@ -85,8 +107,8 @@ const placeText = (r: { document: string | null; gradeName: string | null; secti
   [r.document, r.gradeName && `${r.gradeName}${r.sectionName ? ` ${r.sectionName}` : ''}`].filter(Boolean).join(' · ');
 
 /** Opens a clean, printable (landscape) copy of the sheet in a new window. */
-function printSheet(rows: PaymentReportRow[], deliveries: DeliveryReportRow[], filtersLabel: string) {
-  const s = summarize(rows, deliveries);
+function printSheet(rows: PaymentReportRow[], deliveries: DeliveryReportRow[], discounts: DiscountReportRow[], filtersLabel: string) {
+  const s = summarize(rows, deliveries, discounts);
   const body = rows.map(r => `<tr>
     <td>${esc(fmtDate(r.paymentDate))}</td>
     <td>${esc(r.student)}<br><small>${esc(placeText(r))}</small></td>
@@ -105,6 +127,15 @@ function printSheet(rows: PaymentReportRow[], deliveries: DeliveryReportRow[], f
     <td>${esc(d.deliveredBy ?? '—')}</td>
     <td><small>${esc(d.note ?? '')}</small></td>
   </tr>`).join('');
+  const discountBody = discounts.map(d => `<tr>
+    <td>${esc(fmtDateTime(d.createdAt))}</td>
+    <td>${esc(d.student)}<br><small>${esc(placeText(d))}</small></td>
+    <td>${esc(d.reasonName)}${d.note ? `<br><small>${esc(d.note)}</small>` : ''}</td>
+    <td>${esc(discountValueText(d))}<br><small>${esc(SCOPE_TEXT[d.appliesTo] ?? d.appliesTo)} · ${esc(discountRangeText(d))}</small></td>
+    <td class="num"><b>${esc(discountAmountText(d))}</b></td>
+    <td>${esc(d.createdBy ?? '—')}</td>
+  </tr>`).join('');
+  const reasonRows = s.discountByReason.map(([name, e]) => `<tr><td>${esc(name)}</td><td class="num">${e.count}</td><td class="num">${esc(formatTotals(e.byCurrency))}</td></tr>`).join('');
   const userRows = s.byUser.map(([u, e]) => `<tr><td>${esc(u)}</td><td class="num">${e.count || ''}</td><td class="num">${e.count ? esc(formatTotals(e.byCurrency)) : ''}</td><td class="num">${e.deliveries ? `${e.deliveries} (${e.units} und.)` : ''}</td></tr>`).join('');
   const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Resumen de movimientos</title>
     <style>
@@ -116,17 +147,21 @@ function printSheet(rows: PaymentReportRow[], deliveries: DeliveryReportRow[], f
       tr { page-break-inside: avoid; } h2 { font-size: 13px; margin: 14px 0 4px; } .totals { width: auto; min-width: 50%; }
     </style></head><body>
     <h1>Resumen de movimientos</h1>
-    <div class="meta">${esc(filtersLabel)} · ${rows.length} pago(s) · ${deliveries.length} entrega(s) · Impreso ${esc(new Date().toLocaleString('en-GB'))}</div>
+    <div class="meta">${esc(filtersLabel)} · ${rows.length} pago(s) · ${deliveries.length} entrega(s) · ${discounts.length} descuento(s) · Impreso ${esc(new Date().toLocaleString('en-GB'))}</div>
     ${rows.length ? `<h2>Pagos</h2><table><thead><tr><th>Fecha</th><th>Estudiante</th><th>Método</th><th>Monto</th><th>Referencia / Banco / Cuenta</th><th>Aplicado a</th><th>Registró</th><th>Notas</th></tr></thead>
     <tbody>${body}</tbody></table>` : ''}
     ${deliveries.length ? `<h2>Entregas de items</h2><table><thead><tr><th>Fecha y hora</th><th>Estudiante</th><th>Item</th><th>Cantidad</th><th>Entregó</th><th>Notas</th></tr></thead>
     <tbody>${deliveryBody}</tbody></table>` : ''}
+    ${discounts.length ? `<h2>Descuentos otorgados</h2><table><thead><tr><th>Fecha y hora</th><th>Estudiante</th><th>Motivo</th><th>Descuento</th><th>Dinero descontado</th><th>Otorgó</th></tr></thead>
+    <tbody>${discountBody}</tbody></table>` : ''}
     <h2>Totales</h2>
     <table class="totals"><tbody>
       ${rows.length ? `<tr><th>Pagos por moneda</th><td class="num"><b>${esc(formatTotals(s.byCurrency))}</b></td></tr>` : ''}
       ${s.byCurrency.VES ? `<tr><th>Pagos en Bs. equivalen a</th><td class="num"><b>${esc(formatTotals(s.vesEquivalent))}</b><br><small>Informativo: cada pago en Bs. convertido a la tasa de su propia fecha${s.vesWithoutEquivalent ? `; ${s.vesWithoutEquivalent} pago(s) sin equivalente` : ''}.</small></td></tr>` : ''}
+      ${discounts.length ? `<tr><th>Dinero descontado (no cobrado)</th><td class="num"><b>${esc(formatTotals(s.discountByCurrency) || '—')}</b></td></tr>` : ''}
       ${deliveries.length ? `<tr><th>Unidades entregadas</th><td class="num"><b>${s.deliveryUnits}</b></td></tr>` : ''}
     </tbody></table>
+    ${discounts.length ? `<h2>Descuentos por motivo</h2><table class="totals"><thead><tr><th>Motivo</th><th>Descuentos</th><th>Dinero descontado</th></tr></thead><tbody>${reasonRows}</tbody></table>` : ''}
     <h2>Por usuario</h2>
     <table class="totals"><thead><tr><th>Usuario</th><th>Pagos</th><th>Monto</th><th>Entregas</th></tr></thead><tbody>${userRows}</tbody></table>
   </body></html>`;
@@ -175,7 +210,7 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
     typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb), 'es');
 
   const rows = useMemo(() => {
-    if (view === 'deliveries') return [];
+    if (view === 'deliveries' || view === 'discounts') return [];
     const needle = q.trim().toLowerCase();
     const filtered = (report?.rows ?? []).filter(r =>
       (!user || String(r.registeredById ?? 'none') === user)
@@ -197,7 +232,7 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
 
   // Method / currency only describe payments: while one is chosen, deliveries are hidden.
   const deliveries = useMemo(() => {
-    if (view === 'payments' || method || currency) return [];
+    if (view === 'payments' || view === 'discounts' || method || currency) return [];
     const needle = q.trim().toLowerCase();
     const filtered = (report?.deliveries ?? []).filter(d =>
       (!user || String(d.deliveredById ?? 'none') === user)
@@ -213,11 +248,30 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report, view, user, method, currency, q, sort]);
 
-  const totals = useMemo(() => summarize(rows, deliveries), [rows, deliveries]);
+  // Discounts are not payments: a payment method hides them; a currency keeps those that waive money in it.
+  const discounts = useMemo(() => {
+    if (view === 'payments' || view === 'deliveries' || method) return [];
+    const needle = q.trim().toLowerCase();
+    const filtered = (report?.discounts ?? []).filter(d =>
+      (!user || String(d.createdById ?? 'none') === user)
+      && (!currency || (d.amounts[currency] ?? 0) > 0)
+      && (!needle || [d.student, d.document, d.reasonName, d.note].some(v => (v ?? '').toLowerCase().includes(needle))));
+    const val = (d: DiscountReportRow): string | number => {
+      switch (sort.key) {
+        case 'student': return d.student.toLowerCase();
+        case 'user': return (d.createdBy ?? '').toLowerCase();
+        default: return new Date(d.createdAt).getTime();
+      }
+    };
+    return [...filtered].sort((a, b) => cmp(val(a), val(b)) * dir || a.id - b.id);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [report, view, user, method, currency, q, sort]);
+
+  const totals = useMemo(() => summarize(rows, deliveries, discounts), [rows, deliveries, discounts]);
 
   const filtersLabel = [
     from || to ? `Fechas: ${from ? fmtDate(`${from}T12:00:00`) : 'inicio'} – ${to ? fmtDate(`${to}T12:00:00`) : 'hoy'}` : 'Todas las fechas',
-    view === 'payments' ? 'Solo pagos' : view === 'deliveries' ? 'Solo entregas' : '',
+    view === 'payments' ? 'Solo pagos' : view === 'deliveries' ? 'Solo entregas' : view === 'discounts' ? 'Solo descuentos' : '',
     user ? `Usuario: ${report?.registrants.find(r => String(r.id) === user)?.name ?? 'Sin registro'}` : '',
     method ? `Método: ${methodLabel(method)}` : '',
     currency ? `Moneda: ${currency}` : '',
@@ -240,7 +294,8 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
   const activePreset = PRESETS.find(p => { const [f, t] = p.range(); return f === from && t === to; })?.key;
   const totalPayments = report?.rows.length ?? 0;
   const totalDeliveries = report?.deliveries.length ?? 0;
-  const nothing = rows.length === 0 && deliveries.length === 0;
+  const totalDiscounts = report?.discounts.length ?? 0;
+  const nothing = rows.length === 0 && deliveries.length === 0 && discounts.length === 0;
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-3">
@@ -248,7 +303,7 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#E4E6EB] bg-[#EDEEF1] shrink-0">
           <h3 className="text-sm font-bold uppercase tracking-wide">Resumen de movimientos</h3>
           <div className="flex items-center gap-3">
-            <button type="button" onClick={() => printSheet(rows, deliveries, filtersLabel)} disabled={nothing}
+            <button type="button" onClick={() => printSheet(rows, deliveries, discounts, filtersLabel)} disabled={nothing}
               className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478] disabled:opacity-40">
               <Printer size={14} /> Imprimir
             </button>
@@ -259,9 +314,10 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2 border-b border-[#E4E6EB] shrink-0 bg-[#FAFBFC]">
           <div className="flex items-center gap-1">
             {([
-              ['all', 'Todo', totalPayments + totalDeliveries],
+              ['all', 'Todo', totalPayments + totalDeliveries + totalDiscounts],
               ['payments', 'Pagos', totalPayments],
               ['deliveries', 'Entregas', totalDeliveries],
+              ['discounts', 'Descuentos', totalDiscounts],
             ] as [View, string, number][]).map(([k, label, n]) => (
               <button key={k} type="button" onClick={() => setView(k)}
                 className={`px-3 py-1 text-xs font-semibold border ${view === k ? 'bg-[#2F5EA8] text-white border-[#2F5EA8]' : 'bg-white text-[#2F5EA8] border-[#B7C7E6] hover:bg-[#DCE5F7]'}`}>
@@ -294,18 +350,20 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
             <select value={user} onChange={e => setUser(e.target.value)} className={inputCls}>
               <option value="">Todos</option>
               {report?.registrants.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-              {(report?.rows.some(r => r.registeredById == null) || report?.deliveries.some(d => d.deliveredById == null)) && <option value="none">Sin registro</option>}
+              {(report?.rows.some(r => r.registeredById == null) || report?.deliveries.some(d => d.deliveredById == null) || report?.discounts.some(d => d.createdById == null)) && <option value="none">Sin registro</option>}
             </select>
           </label>
           {view !== 'deliveries' && (
             <>
-              <label className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472] flex flex-col gap-1">
-                Método
-                <select value={method} onChange={e => setMethod(e.target.value)} className={inputCls}>
-                  <option value="">Todos</option>
-                  {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                </select>
-              </label>
+              {view !== 'discounts' && (
+                <label className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472] flex flex-col gap-1">
+                  Método
+                  <select value={method} onChange={e => setMethod(e.target.value)} className={inputCls}>
+                    <option value="">Todos</option>
+                    {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                  </select>
+                </label>
+              )}
               <label className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472] flex flex-col gap-1">
                 Moneda
                 <select value={currency} onChange={e => setCurrency(e.target.value)} className={inputCls}>
@@ -412,12 +470,50 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
                   </table>
                 </>
               )}
+              {discounts.length > 0 && (
+                <>
+                  {view === 'all' && <div className="sticky left-0 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-[#14181F] bg-[#E6EEFA] border-y border-[#B7C7E6]">Descuentos otorgados ({discounts.length})</div>}
+                  <table className="w-full text-xs border-collapse">
+                    <thead className="bg-[#EDEEF1]">
+                      <tr>
+                        <SortTh k="date">Fecha y hora</SortTh>
+                        <SortTh k="student">Estudiante</SortTh>
+                        <th className={plainTh}>Motivo</th>
+                        <th className={plainTh}>Descuento</th>
+                        <th className={plainTh}>Dinero descontado</th>
+                        <SortTh k="user">Otorgó</SortTh>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {discounts.map((d, i) => (
+                        <tr key={d.id} className={`align-top border-b border-[#E4E6EB] ${i % 2 ? 'bg-[#F7F8FA]' : 'bg-white'}`}>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap tabular-nums">{fmtDateTime(d.createdAt)}</td>
+                          <td className="px-2.5 py-1.5">
+                            <div className="font-medium">{d.student}</div>
+                            <div className="text-[10px] text-[#8B909A]">{placeText(d)}</div>
+                          </td>
+                          <td className="px-2.5 py-1.5">
+                            <div>{d.reasonName}</div>
+                            {d.note && <div className="text-[10px] text-[#8B909A]">{d.note}</div>}
+                          </td>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap">
+                            <div className="font-semibold">{discountValueText(d)}</div>
+                            <div className="text-[10px] text-[#8B909A]">{SCOPE_TEXT[d.appliesTo] ?? d.appliesTo} · {discountRangeText(d)}</div>
+                          </td>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap tabular-nums font-semibold text-[#B42318]">{discountAmountText(d)}</td>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap">{d.createdBy ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
             </>
           )}
         </div>
 
         <div className="shrink-0 border-t-2 border-[#B9BEC7] bg-[#F4F5F8] px-4 py-2.5 flex flex-wrap items-start gap-x-8 gap-y-2 text-xs">
-          {view !== 'deliveries' && (
+          {(view === 'all' || view === 'payments') && (
             <>
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472]">Pagos</div>
@@ -439,11 +535,33 @@ export default function PaymentsReportModal({ onClose }: { onClose: () => void }
               )}
             </>
           )}
-          {view !== 'payments' && (
+          {(view === 'all' || view === 'deliveries') && (
             <div>
               <div className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472]">Entregas</div>
               <div className="text-sm font-semibold tabular-nums">{deliveries.length} <span className="text-[11px] font-normal text-[#6B7280]">({totals.deliveryUnits} und.)</span></div>
             </div>
+          )}
+          {view !== 'payments' && view !== 'deliveries' && (
+            <>
+              <div title="Dinero que se dejó de cobrar por los descuentos activos otorgados en el rango de fechas, en la moneda de cada deuda">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472]">Descuentos otorgados</div>
+                <div className="text-sm font-semibold tabular-nums">{discounts.length}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472]">Dinero descontado</div>
+                <div className="text-sm font-semibold text-[#B42318] tabular-nums">{formatTotals(totals.discountByCurrency)}</div>
+              </div>
+              {totals.discountByReason.length > 0 && (
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472]">Descuentos por motivo</div>
+                  {totals.discountByReason.map(([name, e]) => (
+                    <div key={name} className="tabular-nums text-[11px]">
+                      <span className="font-medium">{name}</span> · {e.count} · {formatTotals(e.byCurrency)}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
           <div className="min-w-0">
             <div className="text-[10px] font-bold uppercase tracking-wide text-[#5B6472]">Por usuario</div>

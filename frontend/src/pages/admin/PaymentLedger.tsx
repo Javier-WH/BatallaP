@@ -1670,6 +1670,8 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
   });
   // Sellable-item debts: one line per item (e.g. 1 shirt, 1 pants, 2 badges).
   const [lines, setLines] = useState<{ sellableItemId: string; quantity: string }[]>([{ sellableItemId: '', quantity: '1' }]);
+  // Opt-in: whether money already allocated to other debts should re-flow into the new one(s).
+  const [redistribute, setRedistribute] = useState(false);
   const selectedPeriod = periods.find(p => p.id === Number(form.periodId));
   const isCurrentPeriod = Number(form.periodId) === currentPeriodId;
   // Months follow the billing calendar of the chosen debt period
@@ -1722,6 +1724,7 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
       if (filledLines.length === 0) return;
       onSubmit({
         ...form,
+        redistribute,
         itemLines: filledLines.map(l => {
           const item = itemOf(l.sellableItemId)!;
           const quantity = Math.max(1, Math.round(Number(l.quantity) || 1));
@@ -1735,7 +1738,7 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
       return;
     }
     if (!form.amount || !form.description) return;
-    onSubmit(form);
+    onSubmit({ ...form, redistribute });
   };
 
   return (
@@ -1828,6 +1831,14 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
               </Field>
             </>
           )}
+          <label className="col-span-2 flex items-start gap-2 text-xs text-[#4B5563] cursor-pointer">
+            <input type="checkbox" checked={redistribute} onChange={e => setRedistribute(e.target.checked)} className="mt-0.5" />
+            <span>
+              <b>Redistribuir pagos ya registrados.</b> Si se marca, el dinero de pagos existentes se reasigna
+              en orden de deuda y puede cubrir esta deuda de inmediato. Si no, la deuda queda pendiente y solo
+              la cubren pagos futuros.
+            </span>
+          </label>
           <div className="col-span-2 flex items-center justify-end gap-2 pt-2 border-t border-[#E4E6EB] mt-1">
             <button type="button" onClick={onClose} className="text-sm font-semibold px-3 py-1.5 border border-[#C5CAD2] hover:bg-[#F4F5F8]">
               Cancelar
@@ -2216,7 +2227,7 @@ export default function PaymentLedger() {
       };
       if (form.type === 'item' && Array.isArray(form.itemLines)) {
         // One debt per item line, created together.
-        await bulkCreateCharges(form.itemLines.map((l: any) => ({ ...base, type: 'item', ...l })));
+        await bulkCreateCharges(form.itemLines.map((l: any) => ({ ...base, type: 'item', ...l })), form.redistribute === true);
         setFlash(`${form.itemLines.length} deuda(s) de items registrada(s) · ${MONTH_FULL[form.month] || 'no mensual'}`);
       } else {
         await createCharge({
@@ -2225,6 +2236,7 @@ export default function PaymentLedger() {
           description: form.description,
           amount: parseFloat(form.amount),
           currency: form.currency,
+          redistribute: form.redistribute === true,
         });
         setFlash(`Deuda de ${form.amount} ${form.currency} registrada · ${MONTH_FULL[form.month] || 'no mensual'}`);
       }

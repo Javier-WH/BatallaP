@@ -22,19 +22,34 @@ const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   </div>
 );
 
+export type GuardianRelationshipChoice = 'mother' | 'father' | 'sibling' | 'grandparent' | 'uncle_aunt' | 'other';
+
+export const RELATIONSHIP_OPTIONS: { value: GuardianRelationshipChoice; label: string }[] = [
+  { value: 'mother', label: 'Madre' },
+  { value: 'father', label: 'Padre' },
+  { value: 'sibling', label: 'Hermano/a' },
+  { value: 'grandparent', label: 'Abuelo/a' },
+  { value: 'uncle_aunt', label: 'Tío/a' },
+  { value: 'other', label: 'Otro' },
+];
+
 interface SearchGuardianModalProps {
   visible: boolean;
   onCancel: () => void;
-  onSelect: (guardian: GuardianProfileResponse) => void;
+  /** The chosen vínculo is passed as second argument when `askRelationship` is on. */
+  onSelect: (guardian: GuardianProfileResponse, relationship?: GuardianRelationshipChoice) => void;
+  /** Show a required "vínculo con el estudiante" selector; the choice travels with onSelect. */
+  askRelationship?: boolean;
 }
 
-const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCancel, onSelect }) => {
+const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCancel, onSelect, askRelationship }) => {
   const [form] = Form.useForm();
   const [registerForm] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [person, setPerson] = useState<GuardianProfileResponse | null>(null);
   const [showRegister, setShowRegister] = useState(false);
   const [searchedDoc, setSearchedDoc] = useState<{ type: string; num: string } | null>(null);
+  const [relationship, setRelationship] = useState<GuardianRelationshipChoice | undefined>(undefined);
 
   const handleSearch = async () => {
     try {
@@ -75,7 +90,7 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
       setLoading(true);
       const created = await createGuardian(values);
       message.success('Representante registrado exitosamente');
-      onSelect(created);
+      onSelect(created, relationship);
       handleCancel();
     } catch (error) {
       console.error(error);
@@ -87,7 +102,7 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
 
   const handleSelect = () => {
     if (person) {
-      onSelect(person);
+      onSelect(person, relationship);
       handleCancel();
     }
   };
@@ -98,8 +113,12 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
     setPerson(null);
     setShowRegister(false);
     setSearchedDoc(null);
+    setRelationship(undefined);
     onCancel();
   };
+
+  // The vínculo is mandatory when asked for: it decides how the person links to the student.
+  const missingRelationship = askRelationship === true && !relationship;
 
   return (
     <Modal
@@ -124,7 +143,7 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
               key="select"
               type="primary"
               onClick={handleSelect}
-              disabled={!person}
+              disabled={!person || missingRelationship}
               className="bg-blue-600 hover:bg-blue-700 shadow-md"
             >
               Seleccionar Representante
@@ -137,6 +156,7 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
               icon={<UserAddOutlined />}
               onClick={handleRegister}
               loading={loading}
+              disabled={missingRelationship}
               className="bg-blue-600 hover:bg-blue-700 shadow-lg px-6"
             >
               Registrar y Seleccionar
@@ -184,6 +204,21 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
                 </Button>
               </div>
             </Form>
+            {askRelationship && (
+              <div className="mt-4">
+                <Text type="secondary" className="block mb-1 text-xs font-medium uppercase tracking-wide">
+                  Vínculo con el estudiante
+                </Text>
+                <Select
+                  size="large"
+                  className="w-full"
+                  placeholder="¿Qué es esta persona del estudiante?"
+                  value={relationship}
+                  onChange={(v) => setRelationship(v as GuardianRelationshipChoice)}
+                  options={RELATIONSHIP_OPTIONS}
+                />
+              </div>
+            )}
           </div>
 
           {person && (
@@ -232,6 +267,22 @@ const SearchGuardianModal: React.FC<SearchGuardianModalProps> = ({ visible, onCa
             showIcon
             className="mb-6 border-blue-200 bg-blue-50 rounded-xl"
           />
+
+          {askRelationship && (
+            <div className="px-2 mb-4">
+              <Text type="secondary" className="block mb-1 text-xs font-medium uppercase tracking-wide">
+                Vínculo con el estudiante
+              </Text>
+              <Select
+                size="large"
+                className="w-full md:w-1/2"
+                placeholder="¿Qué es esta persona del estudiante?"
+                value={relationship}
+                onChange={(v) => setRelationship(v as GuardianRelationshipChoice)}
+                options={RELATIONSHIP_OPTIONS}
+              />
+            </div>
+          )}
 
           <Form form={registerForm} layout="vertical" className="px-2">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2">
