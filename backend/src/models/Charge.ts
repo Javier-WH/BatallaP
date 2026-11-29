@@ -1,12 +1,19 @@
 import { DataTypes, Model, Optional } from 'sequelize';
 import sequelize from '@/config/database';
 
-export type ChargeType = 'mensualidad' | 'matricula' | 'gastos_administrativos' | 'item' | 'otro';
+export type ChargeType = 'mensualidad' | 'matricula' | 'gastos_administrativos' | 'item' | 'otro' | 'colaboracion';
+
+/**
+ * Occasional collections (Christmas activities, carnival…). They live apart from the student's debt:
+ * they are not part of the debt total, discounts, carry-over or document hold, and payments only
+ * reach them when the user asks for it.
+ */
+export const COLLABORATION_TYPE: ChargeType = 'colaboracion';
 
 export type ChargeSource = 'schedule' | 'manual';
 
 export const CHARGE_TYPES: ChargeType[] = [
-  'mensualidad', 'matricula', 'gastos_administrativos', 'item', 'otro',
+  'mensualidad', 'matricula', 'gastos_administrativos', 'item', 'otro', 'colaboracion',
 ];
 
 interface ChargeAttributes {
@@ -27,10 +34,11 @@ interface ChargeAttributes {
   source: ChargeSource;         // 'schedule' = generated from costs/plan, 'manual' = created by hand
   scheduleKey: string | null;   // identity of a scheduled charge within an inscription (idempotency)
   clientRequestId: string | null; // idempotency key of the form submission (manual debts)
+  collaborationId: number | null; // the collaboration this charge belongs to (type 'colaboracion')
 }
 
 interface ChargeCreationAttributes
-  extends Optional<ChargeAttributes, 'id' | 'feeId' | 'sellableItemId' | 'month' | 'amountVES' | 'dueDate' | 'active' | 'source' | 'scheduleKey' | 'quantity' | 'clientRequestId'> {}
+  extends Optional<ChargeAttributes, 'id' | 'feeId' | 'sellableItemId' | 'month' | 'amountVES' | 'dueDate' | 'active' | 'source' | 'scheduleKey' | 'quantity' | 'clientRequestId' | 'collaborationId'> {}
 
 class Charge extends Model<ChargeAttributes, ChargeCreationAttributes>
   implements ChargeAttributes {
@@ -51,6 +59,7 @@ class Charge extends Model<ChargeAttributes, ChargeCreationAttributes>
   public source!: ChargeSource;
   public scheduleKey!: string | null;
   public clientRequestId!: string | null;
+  public collaborationId!: number | null;
 
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -136,6 +145,11 @@ Charge.init(
       type: DataTypes.STRING(64),
       allowNull: true,
       unique: true,
+    },
+    collaborationId: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      references: { model: 'collaborations', key: 'id' },
     },
   },
   {

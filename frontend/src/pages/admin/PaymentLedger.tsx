@@ -1,21 +1,24 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { Dropdown, Modal, type MenuProps } from 'antd';
+import { Dropdown, Modal, Tooltip, type MenuProps } from 'antd';
 import DiscountsModal from './components/DiscountsModal';
 import {
   ChevronDown, Search, Banknote, Smartphone, Landmark, CreditCard, Hash,
   Plus, X, DollarSign, TrendingUp, AlertTriangle,
   ArrowDownAZ, ArrowUpAZ, ArrowUpDown, MoreHorizontal, CalendarClock, BadgePercent,
-  ArrowRightLeft, Shirt, Trash2, UserX, Check, PackageCheck, Phone, Mail, Users, FileText, FileSpreadsheet,
+  ArrowRightLeft, Shirt, Trash2, UserX, StickyNote, HeartHandshake, Check, PackageCheck, Phone, Mail, Users, FileText, FileSpreadsheet,
 } from 'lucide-react';
 import { ItemGlyph } from './itemIcons';
 import PaymentsReportModal from './components/PaymentsReportModal';
 import PaymentSearchModal from './components/PaymentSearchModal';
+import PaymentNoteModal from './components/PaymentNoteModal';
+import CollaborationsModal, { PHASE_LABEL } from './components/CollaborationsModal';
 import DmyDateInput from './components/DmyDateInput';
 import InscriptionPlanModal from './components/InscriptionPlanModal';
 import PaymentCorrectionModal, { type CorrectionMode } from './components/PaymentCorrectionModal';
 import { useSchool } from '@/context/SchoolContext';
 import {
   getLedgerSections, getLedgerBySection, searchWithdrawnStudents,
+  type StudentCollaboration,
   createPayment, createCharge, bulkCreateCharges, updateEntryMonth, listSellableItems,
   deliverItemUnits, undoItemDelivery, deleteCharge,
   getRatesAtDate, listExchangeRateTypes, getSharedStudents, previewSharedPayment, createSharedPayment, listCurrencyDiscounts,
@@ -36,6 +39,8 @@ const MONTH_FULL: Record<string, string> = {
 };
 // Pseudo-month key of the column that groups enrollment and other one-time debts.
 const OTHER = '__other';
+// Pseudo-month key of the detail panel of the student's collaborations (occasional collections).
+const COLLAB = '__collab';
 /**
  * Click-and-drag horizontal scrolling for a wide container (mouse only — touch
  * already scrolls natively). A drag past a few pixels swallows the click that
@@ -171,8 +176,11 @@ function MonthCell({ paid, charged, month, months, onClick, isOpen, forceStatus,
   );
 }
 
+/** Row actions: the payment corrections plus editing its free-text note. */
+type RowAction = CorrectionMode | 'note';
+
 function TransactionRow({ txn, index, onCorrect, bucketChargeIds }: {
-  txn: any; index: number; onCorrect?: (mode: CorrectionMode) => void;
+  txn: any; index: number; onCorrect?: (mode: RowAction) => void;
   /** Charges shown in the enclosing block: allocations outside it are flagged as "also covered other debts". */
   bucketChargeIds?: Set<number>;
 }) {
@@ -287,6 +295,9 @@ function TransactionRow({ txn, index, onCorrect, bucketChargeIds }: {
       <span className="mr-auto">#{txn.id}</span>
       {onCorrect && (
         <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
+          <button onClick={() => onCorrect('note')} className="p-1 text-[#8A6A00] hover:bg-[#FFF1C2]" title={txn.notes ? 'Editar la nota del pago' : 'Agregar una nota al pago'}>
+            <StickyNote size={14} />
+          </button>
           <button onClick={() => onCorrect('move')} className="p-1 text-[#2F5EA8] hover:bg-[#DCE5F7]" title="Cambiar de estudiante (se cargó al estudiante equivocado)">
             <ArrowRightLeft size={14} />
           </button>
@@ -302,6 +313,111 @@ function TransactionRow({ txn, index, onCorrect, bucketChargeIds }: {
         </div>
       )}
       </div>
+      {txn.notes && (
+        <div className="order-last w-full basis-full flex items-start gap-1.5 px-3 py-1.5 text-xs text-[#6B4F00] bg-[#FFFBEA] border-t border-[#F0E3B0]" title="Nota del pago">
+          <StickyNote size={12} className="shrink-0 mt-0.5" />
+          <span className="whitespace-pre-wrap break-words min-w-0">{txn.notes}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Collaborations (occasional collections, apart from the debt) ──
+
+const dmyIso = (iso: string) => iso.split('-').reverse().join('/');
+const moneyOf = (n: number, currency: string) =>
+  `${n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+
+/** One line per collaboration: where the student stands on it. */
+const collabLine = (c: StudentCollaboration) =>
+  `${c.name}: ${c.status === 'paid' ? 'pagada' : c.status === 'partial' ? `pagó ${moneyOf(c.paid, c.currency)} de ${moneyOf(c.amount, c.currency)}` : `debe ${moneyOf(c.amount, c.currency)}`}`
+  + `${c.endDate ? ` · ${c.phase === 'ended' && c.status !== 'paid' ? 'venció' : 'vence'} el ${dmyIso(c.endDate)}` : ''}`;
+
+/** Small badge next to the student's name: how many collaborations are paid; hover for the list, click for the detail. */
+function CollaborationBadge({ items, onClick }: { items: StudentCollaboration[]; onClick: () => void }) {
+  const paid = items.filter(c => c.status === 'paid').length;
+  const overdue = items.some(c => c.status !== 'paid' && c.phase === 'ended');
+  const tone = paid === items.length ? 'text-[#0F7A45] bg-[#E6F6EC] border-[#B7E4C7]'
+    : overdue ? 'text-[#B42318] bg-[#FDECEA] border-[#F5C2BD]' : 'text-[#8A5A00] bg-[#FFF4D6] border-[#F0D58A]';
+  return (
+    <Tooltip
+      placement="right"
+      title={(
+        <div className="text-xs space-y-0.5">
+          <div className="font-semibold">Colaboraciones</div>
+          {items.map(c => <div key={c.chargeId}>{collabLine(c)}</div>)}
+          <div className="opacity-70 pt-0.5">Clic para ver el detalle</div>
+        </div>
+      )}
+    >
+      <button
+        type="button"
+        onClick={e => { e.stopPropagation(); onClick(); }}
+        className={`inline-flex items-center gap-0.5 ml-1.5 align-middle px-1 border text-[10px] font-bold leading-4 ${tone}`}
+      >
+        <HeartHandshake size={11} /> {paid}/{items.length}
+      </button>
+    </Tooltip>
+  );
+}
+
+/** Detail panel of a student's collaborations: progress of each one and the payments that paid them. */
+function CollaborationDetail({ student, onAddPayment, onCorrectPayment }: {
+  student: LedgerStudent;
+  onAddPayment: () => void;
+  onCorrectPayment: (txn: any, mode: RowAction) => void;
+}) {
+  const items = student.collaborations ?? [];
+  const payments = student.collaborationPayments ?? [];
+  const chargeIds = new Set(items.map(c => c.chargeId));
+  const anyPending = items.some(c => c.status !== 'paid');
+  return (
+    <div className="bg-white">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[#DBDEE4]">
+        <span className="text-xs font-bold uppercase tracking-wide text-[#5B6472]">Colaboraciones — aparte de la deuda</span>
+        {anyPending && (
+          <button type="button" onClick={onAddPayment} className="text-xs font-semibold text-white bg-[#2F5EA8] hover:bg-[#284F8E] px-2.5 py-1">
+            Registrar pago de colaboración
+          </button>
+        )}
+      </div>
+      {items.map(c => {
+        const pct = c.amount > 0 ? Math.min(c.paid / c.amount, 1) : 0;
+        return (
+          <div key={c.chargeId} className="px-3 py-2 border-b border-[#EEF0F4]">
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <span className="font-semibold">
+                {c.name}
+                {c.phase && <span className="ml-2 text-[10px] font-semibold uppercase tracking-wide text-[#8B909A]">{PHASE_LABEL[c.phase]}</span>}
+              </span>
+              <span className={`text-xs font-bold ${c.status === 'paid' ? 'text-[#0F7A45]' : c.status === 'partial' ? 'text-[#8A5A00]' : 'text-[#B42318]'}`}>
+                {c.status === 'paid' ? 'Pagada' : c.status === 'partial' ? 'Pago parcial' : 'Pendiente'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 mt-1">
+              <span className="flex-1 h-1.5 bg-[#EDEEF1] border border-[#DBDEE4] overflow-hidden max-w-[220px]">
+                <span className={`block h-full ${c.status === 'paid' ? 'bg-[#0F7A45]' : 'bg-[#2F5EA8]'}`} style={{ width: `${pct * 100}%` }} />
+              </span>
+              <span className="text-[11px] text-[#4B5563] tabular-nums">
+                {moneyOf(c.paid, c.currency)} de {moneyOf(c.amount, c.currency)}
+                {c.remaining > 0.005 && <span className="text-[#B42318]"> · falta {moneyOf(c.remaining, c.currency)}</span>}
+                {c.endDate && <span className="text-[#8B909A]"> · hasta el {dmyIso(c.endDate)}</span>}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+      {payments.length > 0 ? (
+        <div>
+          <SubsectionLabel>Pagos que cubrieron colaboraciones ({payments.length})</SubsectionLabel>
+          {payments.map((t: any, i: number) => (
+            <TransactionRow key={t.id} txn={t} index={i} onCorrect={(mode) => onCorrectPayment(t, mode)} bucketChargeIds={chargeIds} />
+          ))}
+        </div>
+      ) : (
+        <p className="text-xs text-[#9CA3AF] py-3 px-3">Aún no hay pagos de colaboraciones.</p>
+      )}
     </div>
   );
 }
@@ -434,7 +550,7 @@ function MonthDetail({ month, data, monthlyFee, onAddPayment, onCorrectPayment, 
   data: { charges: any[]; payments: any[]; currency?: string | null; totalCharged: number; totalPaid: number; grossCharged?: number; totalDiscount?: number; byCurrency?: Record<string, { charged: number; paid: number }> } | undefined;
   monthlyFee: { amount: number; currency: string } | null;
   onAddPayment: () => void;
-  onCorrectPayment: (txn: any, mode: CorrectionMode) => void;
+  onCorrectPayment: (txn: any, mode: RowAction) => void;
   onChanged: () => void;
   label?: string;
 }) {
@@ -908,7 +1024,7 @@ function ChargeDeliveries({ charge, onChanged }: { charge: any; onChanged: () =>
 function PriorPeriodDetail({ group, onAddPayment, onCorrectPayment, onChanged }: {
   group: LedgerPriorPeriod;
   onAddPayment: (monthKey: string) => void;
-  onCorrectPayment: (txn: any, mode: CorrectionMode) => void;
+  onCorrectPayment: (txn: any, mode: RowAction) => void;
   onChanged: () => void;
 }) {
   const flat = mergeBuckets(group.enrollment, group.other);
@@ -1168,8 +1284,10 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
   const todayStr = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
   const [form, setForm] = useState({
     studentId: (prefill as any).studentId || '',
-    scope: 'auto' as 'auto' | 'tuition' | 'item',
+    scope: ((prefill as any).scope || 'auto') as 'auto' | 'tuition' | 'item' | 'collaboration',
     chargeId: '',
+    // Automatic scope only: also queue the pending collaborations after the regular debts.
+    includeCollaborations: false,
     method: 'transferencia',
     currency: 'VES',
     amount: '',
@@ -1230,9 +1348,18 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
     return [...out.values()];
   }, [selectedStudent]);
 
+  // Collaborations (occasional collections) the selected student still owes.
+  const pendingCollabs = useMemo(
+    () => (selectedStudent?.collaborations ?? []).filter(c => c.remaining > 0.005),
+    [selectedStudent],
+  );
+
   // Currency of the debt this payment will settle first (drives the at-par hint).
   const targetDebtCurrency = (() => {
     if (!selectedStudent) return null;
+    if (form.scope === 'collaboration') {
+      return pendingCollabs.find(c => c.chargeId === Number(form.chargeId))?.currency ?? pendingCollabs[0]?.currency ?? null;
+    }
     if (form.scope === 'item') {
       return pendingItems.find(i => i.id === Number(form.chargeId))?.currency ?? pendingItems[0]?.currency ?? null;
     }
@@ -1381,7 +1508,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
     [form.studentId, sharedPicked],
   );
   // A specific item can only be paid for one student, so the shared split is off then.
-  const sharedActive = sharedPicked.size > 0 && !(form.scope === 'item' && form.chargeId);
+  const sharedActive = sharedPicked.size > 0 && !(form.scope === 'item' && form.chargeId) && form.scope !== 'collaboration';
 
   useEffect(() => {
     setPortionEdits(null);
@@ -1414,12 +1541,13 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
   const changeMethod = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const next = methodDef(e.target.value);
     // Fields that do not apply to the new method are cleared; the currency follows the method's default.
-    setForm(f => ({ ...f, method: next.value, currency: next.defaultCurrency, bank: '', account: '', reference: '', notes: '' }));
+    setForm(f => ({ ...f, method: next.value, currency: next.defaultCurrency, bank: '', account: '', reference: '' }));
   };
 
   const referenceOk = !def.referenceLast4 || /^\d{4}$/.test(form.reference);
   const complete = !!form.studentId && Number(form.amount) > 0 && !!form.paymentDate
     && (form.scope !== 'item' || pendingItems.length > 0 || sharedActive)
+    && (form.scope !== 'collaboration' || pendingCollabs.length > 0)
     && portionsOk
     && (!def.bank || !!form.bank) && (!def.account || !!form.account.trim())
     && referenceOk && (!def.notesRequired || !!form.notes.trim());
@@ -1459,17 +1587,42 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
             </select>
           </Field>
           <Field label="Aplicar a" className="col-span-2">
-            <select value={form.scope} onChange={set('scope')} className={inputCls}>
+            <select value={form.scope} onChange={e => setForm(f => ({ ...f, scope: e.target.value as typeof f.scope, chargeId: '' }))} className={inputCls}>
               <option value="auto">Automático (en orden de deudas)</option>
               <option value="tuition">Inscripción y mensualidades</option>
               <option value="item">Item vendible</option>
+              {(pendingCollabs.length > 0 || form.scope === 'collaboration') && <option value="collaboration">Solo una colaboración</option>}
             </select>
             <span className="text-[11px] text-[#8B909A]">
               {form.scope === 'auto' && 'Deudas anteriores primero, luego inscripción, items y mensualidades en orden.'}
               {form.scope === 'tuition' && 'Solo inscripción y mensualidades, en orden. Ignora items vendibles.'}
               {form.scope === 'item' && 'Compra directa: va al item elegido (o se reparte entre los items pendientes) aunque haya otras deudas pendientes.'}
+              {form.scope === 'collaboration' && 'El dinero va solo a la colaboración elegida; no toca inscripción, mensualidades ni items.'}
             </span>
+            {form.scope === 'auto' && pendingCollabs.length > 0 && (
+              <label className="flex items-start gap-2 mt-1.5 text-xs text-[#4B5563] cursor-pointer">
+                <input type="checkbox" className="mt-0.5" checked={form.includeCollaborations}
+                  onChange={e => setForm(f => ({ ...f, includeCollaborations: e.target.checked }))} />
+                <span>
+                  <b>Incluir las colaboraciones en la cola de pagos.</b> Si se marca, lo que sobre después de cubrir
+                  las deudas normales pasa a: {pendingCollabs.map(c => c.name).join(', ')}.
+                </span>
+              </label>
+            )}
           </Field>
+          {form.scope === 'collaboration' && (
+            <Field label="Colaboración" className="col-span-2">
+              <select value={form.chargeId} onChange={set('chargeId')} className={inputCls}>
+                <option value="">Todas las pendientes (en orden)</option>
+                {pendingCollabs.map(c => (
+                  <option key={c.chargeId} value={c.chargeId}>{c.name} — falta {moneyOf(c.remaining, c.currency)}</option>
+                ))}
+              </select>
+              {selectedStudent && pendingCollabs.length === 0 && (
+                <span className="text-[11px] text-[#8B909A]">El estudiante no tiene colaboraciones pendientes.</span>
+              )}
+            </Field>
+          )}
           {form.scope === 'item' && (
             <Field label="Item" className="col-span-2">
               <select value={form.chargeId} onChange={set('chargeId')} className={inputCls}>
@@ -1517,7 +1670,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
               {' '}Se aplica automáticamente.
             </div>
           )}
-          {!sharedActive && coverageEstimate && (() => {
+          {!sharedActive && form.scope !== 'collaboration' && coverageEstimate && (() => {
             const fmt = (n: number) => n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             const parts = coverageEstimate.parts;
             const foreign = parts.filter(p => p.currency !== form.currency);
@@ -1545,7 +1698,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
             );
           })()}
 
-          {sharedStudents.length > 0 && (
+          {sharedStudents.length > 0 && form.scope !== 'collaboration' && (
             <div className="col-span-2 border border-[#C9D6EC] bg-[#F6F8FC] px-3 py-2 text-xs text-[#274060]">
               <div className="font-semibold uppercase tracking-wide text-[10px] mb-1">Pago compartido con otros representados</div>
               <div className="space-y-1">
@@ -1640,10 +1793,16 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
                 placeholder="Ayuda a detectar pagos repetidos" className={inputCls} />
             </Field>
           )}
-          {def.notesRequired && (
+          {def.notesRequired ? (
             <Field label="Describa el método de pago" className="col-span-2">
               <textarea value={form.notes} onChange={set('notes')} required rows={2}
                 placeholder="Ej.: cheque N° 0045 del Banco X" className={inputCls} />
+            </Field>
+          ) : (
+            <Field label="Nota (opcional)" className="col-span-2">
+              <textarea value={form.notes} onChange={set('notes')} rows={2} maxLength={1000}
+                placeholder="Ej.: paga solo la mitad, quedó en pagar el resto el lunes · lo trajo alguien que no es el representante"
+                className={inputCls} />
             </Field>
           )}
 
@@ -1973,7 +2132,7 @@ export default function PaymentLedger() {
     : null;
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [paymentModal, setPaymentModal] = useState<{ studentId?: number; month?: string } | null>(null);
+  const [paymentModal, setPaymentModal] = useState<{ studentId?: number; month?: string; scope?: 'collaboration' } | null>(null);
   const [chargeModal, setChargeModal] = useState<{ studentId?: number; month?: string } | null>(null);
   const [entryModal, setEntryModal] = useState<LedgerStudent | null>(null);
   const [planModal, setPlanModal] = useState<LedgerStudent | null>(null);
@@ -1984,6 +2143,7 @@ export default function PaymentLedger() {
   const [withdrawnModal, setWithdrawnModal] = useState(false);
   const [reportModal, setReportModal] = useState(false);
   const [paymentSearchModal, setPaymentSearchModal] = useState(false);
+  const [collabModal, setCollabModal] = useState(false);
   const [extraChargeStudent, setExtraChargeStudent] = useState<LedgerStudent | null>(null);
 
   // Load sections when period changes
@@ -2121,7 +2281,8 @@ export default function PaymentLedger() {
         schoolPeriodId,
         // Debts always settle in order; the scope just narrows the universe.
         scope: form.scope === 'auto' ? undefined : form.scope,
-        chargeId: form.scope === 'item' && form.chargeId ? Number(form.chargeId) : undefined,
+        chargeId: (form.scope === 'item' || form.scope === 'collaboration') && form.chargeId ? Number(form.chargeId) : undefined,
+        includeCollaborations: form.scope === 'auto' && form.includeCollaborations ? true : undefined,
         amount: parseFloat(form.amount),
         currency: form.currency,
         amountVES: form.currency === 'VES' ? parseFloat(form.amount) : null,
@@ -2291,7 +2452,9 @@ export default function PaymentLedger() {
 
   // Wrong-student / duplicate entries: both corrections ask for a reason and leave an audit trail.
   const [correction, setCorrection] = useState<{ txn: any; mode: CorrectionMode; studentName: string } | null>(null);
-  const handleCorrectPayment = (txn: any, mode: CorrectionMode) => {
+  const [noteTxn, setNoteTxn] = useState<any | null>(null);
+  const handleCorrectPayment = (txn: any, mode: RowAction) => {
+    if (mode === 'note') { setNoteTxn(txn); return; }
     const owner = students.find(s => s.inscriptionId === txn.inscriptionId);
     setCorrection({ txn, mode, studentName: owner?.name ?? '' });
   };
@@ -2428,6 +2591,15 @@ export default function PaymentLedger() {
                 <UserX size={14} /> Deuda a retirado…
               </button>
             </div>
+            {selectedSection && selectedSection.sectionId != null && (
+              <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
+                <button type="button" onClick={() => setCollabModal(true)}
+                  title="Cobros eventuales (actividades de Navidad, carnaval…): crearlos, agregarlos a esta sección y ver quién los ha pagado"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
+                  <HeartHandshake size={14} /> Colaboraciones
+                </button>
+              </div>
+            )}
             <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
               <button type="button" onClick={() => setPaymentSearchModal(true)}
                 title="Buscar un pago por su referencia en todas las secciones y períodos"
@@ -2570,6 +2742,9 @@ export default function PaymentLedger() {
                                     <BadgePercent size={13} />
                                   </span>
                                 )}
+                                {(student.collaborations?.length ?? 0) > 0 && (
+                                  <CollaborationBadge items={student.collaborations!} onClick={() => toggle(student.inscriptionId, COLLAB)} />
+                                )}
                               </div>
                               <div className="flex items-center gap-1.5 mt-0.5">
                                 <span className="flex-1 h-1.5 bg-[#EDEEF1] border border-[#DBDEE4] overflow-hidden max-w-[90px]">
@@ -2677,7 +2852,13 @@ export default function PaymentLedger() {
                             left: NAME_COL,
                             width: Math.min(tableWidth - NAME_COL, Math.max(dragScroll.viewWidth - NAME_COL, 480)),
                           }}>
-                            {openMonth === OTHER ? (
+                            {openMonth === COLLAB ? (
+                              <CollaborationDetail
+                                student={student}
+                                onAddPayment={() => setPaymentModal({ studentId: student.inscriptionId, scope: 'collaboration' })}
+                                onCorrectPayment={handleCorrectPayment}
+                              />
+                            ) : openMonth === OTHER ? (
                               <MonthDetail
                                 label="Otras deudas"
                                 month={OTHER}
@@ -2774,6 +2955,32 @@ export default function PaymentLedger() {
         />
       )}
 
+      {collabModal && selectedSection && selectedSection.sectionId != null && schoolPeriodId && (
+        <CollaborationsModal
+          schoolPeriodId={schoolPeriodId}
+          gradeId={selectedSection.gradeId}
+          sectionId={selectedSection.sectionId}
+          sectionLabel={`${selectedSection.gradeName} — ${selectedSection.sectionName}`}
+          students={students}
+          onClose={() => setCollabModal(false)}
+          onChanged={loadLedger}
+        />
+      )}
+
+      {noteTxn && (
+        <PaymentNoteModal
+          payment={{ id: noteTxn.id, notes: noteTxn.notes ?? null }}
+          shared={!!noteTxn.paymentGroupId}
+          required={noteTxn.method === 'otro'}
+          onClose={() => setNoteTxn(null)}
+          onSaved={(notes) => {
+            setNoteTxn(null);
+            setFlash(notes ? `Nota guardada en el pago #${noteTxn.id}` : `Nota eliminada del pago #${noteTxn.id}`);
+            setTimeout(() => setFlash(null), 3500);
+            loadLedger();
+          }}
+        />
+      )}
       {correction && (
         <PaymentCorrectionModal
           txn={correction.txn}

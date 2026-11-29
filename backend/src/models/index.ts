@@ -153,6 +153,7 @@ import EnrollmentPlanItem from './EnrollmentPlanItem';
 import Payment from './Payment';
 import PaymentAuditLog from './PaymentAuditLog';
 import PaymentAllocation from './PaymentAllocation';
+import Collaboration from './Collaboration';
 import Charge from './Charge';
 import ChargeDelivery from './ChargeDelivery';
 import ItemInventoryMovement from './ItemInventoryMovement';
@@ -591,6 +592,11 @@ EnrollmentPlanItem.belongsTo(SellableItem, { foreignKey: 'sellableItemId', as: '
 
 // ── Ledger: Payment & Charge ──
 
+// Collaboration (occasional collection) <-> Charge (one charge per student)
+Collaboration.hasMany(Charge, { foreignKey: 'collaborationId', as: 'charges' });
+Charge.belongsTo(Collaboration, { foreignKey: 'collaborationId', as: 'collaboration' });
+Collaboration.belongsTo(SchoolPeriod, { foreignKey: 'schoolPeriodId', as: 'schoolPeriod' });
+
 // Inscription <-> Charge (one student can have many charges in a period)
 Inscription.hasMany(Charge, { foreignKey: 'inscriptionId', as: 'charges' });
 Charge.belongsTo(Inscription, { foreignKey: 'inscriptionId', as: 'inscription' });
@@ -791,6 +797,7 @@ export {
   Payment,
   PaymentAuditLog,
   PaymentAllocation,
+  Collaboration,
   Charge,
   ChargeDelivery,
   ItemInventoryMovement,

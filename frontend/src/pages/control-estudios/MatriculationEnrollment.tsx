@@ -438,7 +438,17 @@ const MatriculationEnrollment: React.FC = () => {
     fetchInitialData();
   }, []);
 
+  // Only the LAST load may touch the screen: with a slow server an older response (another view, filter or
+  // period) can arrive after a newer one and would overwrite it with the wrong list.
+  const fetchSeq = useRef(0);
+  const fetchAbort = useRef<AbortController | null>(null);
+
   const fetchData = useCallback(async () => {
+    const seq = ++fetchSeq.current;
+    fetchAbort.current?.abort();
+    const controller = new AbortController();
+    fetchAbort.current = controller;
+    const isStale = () => seq !== fetchSeq.current;
     setLoading(true);
     try {
       // "Retirados" come from /matriculations?status=withdrawn so that students
@@ -450,10 +460,11 @@ const MatriculationEnrollment: React.FC = () => {
         schoolPeriodId: filterSchoolPeriod || activePeriod?.id || undefined, // Empty filter falls back to the active period
       };
       const [dataRes, structRes, locRes] = await Promise.all([
-        api.get(endpoint, { params }),
-        api.get(`/academic/structure/${filterSchoolPeriod || activePeriod?.id}`),
-        api.get('/locations/venezuela'),
+        api.get(endpoint, { params, signal: controller.signal }),
+        api.get(`/academic/structure/${filterSchoolPeriod || activePeriod?.id}`, { signal: controller.signal }),
+        api.get('/locations/venezuela', { signal: controller.signal }),
       ]);
+      if (isStale()) return;
       if (locRes.data) setLocations(locRes.data);
       if (dataRes.data) {
         const mapped = dataRes.data.map((item: MatriculationApiResponse) => {
@@ -635,16 +646,28 @@ const MatriculationEnrollment: React.FC = () => {
         setStructure(sortedStructure);
       }
     } catch (error) {
+      // A newer load replaced this one: its cancellation is not an error.
+      const code = (error as { code?: string; name?: string })?.code;
+      if (isStale() || code === 'ERR_CANCELED' || (error as { name?: string })?.name === 'CanceledError') return;
       console.error('[MatriculationEnrollment] Error fetching data:', error);
       message.error('Error cargando información');
     } finally {
-      setLoading(false);
+      if (!isStale()) setLoading(false);
     }
   }, [viewStatus, filterSchoolPeriod, activePeriod, filterInscription]);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  // Changing the list (enrolled / not enrolled / withdrawn, period, filter) empties the grid at once, so the
+  // previous list never shows under the new title while the new one loads.
+  useEffect(() => {
+    setMatriculations([]);
+  }, [viewStatus, filterSchoolPeriod, filterInscription]);
+
+  // Leaving the page cancels the load in flight.
+  useEffect(() => () => { fetchAbort.current?.abort(); }, []);
 
   // Deseleccionar estudiantes al cambiar entre matriculados y no matriculados
   useEffect(() => {

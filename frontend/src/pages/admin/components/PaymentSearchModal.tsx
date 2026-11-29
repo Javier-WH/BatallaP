@@ -112,6 +112,11 @@ export default function PaymentSearchModal({ onClose, onLocate }: {
                     {r.account && <span>cta. {r.account}</span>}
                     {r.registeredBy && <span className="text-[#8B909A]">registró {r.registeredBy}</span>}
                   </div>
+                  {r.notes && (
+                    <div className="mt-1 text-[11px] text-[#6B4F00] bg-[#FFFBEA] border border-[#F0E3B0] px-2 py-1 whitespace-pre-wrap break-words">
+                      Nota: {r.notes}
+                    </div>
+                  )}
                   {r.allocations.length > 0 && (
                     <div className="mt-1 text-[11px] text-[#6B7280]">
                       Cubre: {r.allocations.map(a => `${a.description ?? ''}${a.month ? ` (${a.month})` : ''} ${a.amount.toFixed(2)} ${a.currency ?? ''}`.trim()).join(' · ')}

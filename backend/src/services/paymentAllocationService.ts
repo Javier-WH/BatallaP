@@ -13,15 +13,19 @@
  */
 import { Op, Transaction } from 'sequelize';
 import { Charge, Payment, PaymentAllocation, SchoolPeriod } from '@/models/index';
+import { COLLABORATION_TYPE } from '@/models/Charge';
 import { getBillingMonths } from '@/services/billingCalendarService';
 import { appliesAtPar } from '@/services/paymentRulesService';
 import { findActiveCurrencyDiscount, chargesWithFixedBonus, settleCharge, type ActiveCurrencyDiscount } from '@/services/currencyDiscountService';
 import {
-  loadNetCharges, makeRateResolver, paymentToVES, paymentDebtPeriodId, paymentBucketMonth, type RateResolver,
+  loadNetCharges, makeRateResolver, type CollaborationMode, paymentToVES, paymentDebtPeriodId, paymentBucketMonth, type RateResolver,
 } from '@/services/debtBalanceService';
 
 export type AllocationTarget =
-  | { kind: 'auto' }
+  /** `collaborations`: also queue the occasional collections (collaborations) at the very end. */
+  | { kind: 'auto'; collaborations?: boolean }
+  /** Only collaborations: one chosen charge, or every pending one in order. */
+  | { kind: 'collaboration'; chargeId?: number }
   | { kind: 'tuition' }
   | { kind: 'item'; chargeId?: number }
   | { kind: 'charge'; chargeId: number }
@@ -43,6 +47,7 @@ const ENROLLMENT_RANK: Record<string, number> = { matricula: 0, gastos_administr
  * Debts of an earlier school period always come before any current debt.
  */
 const tierOf = (c: { month?: string | null; type?: string | null }) => {
+  if (c.type === COLLABORATION_TYPE) return 3;
   if (EXTRA_TYPES.has(c.type ?? '')) return 1;
   return c.month ? 2 : 0;
 };
@@ -65,8 +70,9 @@ const sortKeyOf = (
     const idx = (getBillingMonths(periodById.get(c.schoolPeriodId) ?? {}) as string[]).indexOf(c.month);
     monthRank = idx === -1 ? 99 : idx;
   }
+  // Collaborations queue after everything else, whatever their period.
   return [
-    periodById.get(c.schoolPeriodId)?.startYear ?? 9999,
+    (periodById.get(c.schoolPeriodId)?.startYear ?? 9999) + (c.type === COLLABORATION_TYPE ? 10000 : 0),
     tierOf(c),
     ENROLLMENT_RANK[c.type ?? ''] ?? 2,
     monthRank,
@@ -74,6 +80,10 @@ const sortKeyOf = (
   ];
 };
 
+
+/** Collaborations only enter a distribution when the target asks for them. */
+const collaborationModeOf = (target: AllocationTarget): CollaborationMode =>
+  target.kind === 'collaboration' ? 'only' : target.kind === 'auto' && target.collaborations ? 'include' : 'exclude';
 
 /** Writes a distribution's summary back onto the payment's compatibility fields (chargeId, month, equivalent…). */
 export async function applyDistribution(payment: Payment, parts: AllocationPart[], transaction?: Transaction): Promise<void> {
@@ -138,6 +148,7 @@ export async function distributePayment(
     options.keepExisting ? [] : [payment.id],
     options.excludePaymentIds ?? [],
     transaction,
+    collaborationModeOf(target),
   );
   if (!ctx) return [];
   const { ordered: allOrdered, periodById, remaining } = ctx;
@@ -145,6 +156,7 @@ export async function distributePayment(
   const matches = allOrdered.filter(({ charge: c }) => {
     switch (target.kind) {
       case 'charge': return c.id === target.chargeId;
+      case 'collaboration': return !target.chargeId || c.id === target.chargeId;
       case 'item': return c.type === 'item';
       case 'tuition': return !EXTRA_TYPES.has(c.type ?? '');
       case 'month': return c.schoolPeriodId === target.periodId && c.month === target.month;
@@ -185,15 +197,17 @@ export async function distributePayment(
     const chargeRate = await rate(charge.currency);
     // Payment units needed to settle `rem`: 1:1 for the same currency or at par, else through bolívares.
     const factor = payment.currency === charge.currency || par ? 1 : chargeRate / payRate;
-    const { apply, used, bonus } = settleCharge({ rem, units, factor, discount, fixedAlready: fixedGiven.has(charge.id) });
+    // Paying in a currency that earns a discount never discounts a collaboration.
+    const chargeDiscount = charge.type === COLLABORATION_TYPE ? null : discount;
+    const { apply, used, bonus } = settleCharge({ rem, units, factor, discount: chargeDiscount, fixedAlready: fixedGiven.has(charge.id) });
 
     const part = await partFor(charge.id, par, charge.currency, charge.month ?? null, charge.schoolPeriodId);
     part.amount += apply;
     part.amountVES += (apply - bonus) * chargeRate;
-    if (bonus > EPS && discount) {
+    if (bonus > EPS && chargeDiscount) {
       part.bonus += bonus;
-      part.currencyDiscountId = discount.id;
-      if (discount.kind === 'fixed') fixedGiven.add(charge.id);
+      part.currencyDiscountId = chargeDiscount.id;
+      if (chargeDiscount.kind === 'fixed') fixedGiven.add(charge.id);
     }
     lastTouched = part;
     units -= used;
@@ -413,6 +427,8 @@ export async function rebuildAllocations(inscriptionId: number, transaction?: Tr
       case 'month': return p.month ? { kind: 'month', periodId: p.debtPeriodId ?? p.schoolPeriodId, month: p.month } : { kind: 'auto' };
       case 'oneTime': return { kind: 'oneTime', periodId: p.debtPeriodId ?? p.schoolPeriodId };
       case 'tuition': return { kind: 'tuition' };
+      case 'collaboration': return { kind: 'collaboration', chargeId: p.chargeId ?? undefined };
+      case 'autoCollab': return { kind: 'auto', collaborations: true };
       default: return { kind: 'auto' };
     }
   };
@@ -650,8 +666,9 @@ async function remainingByCharge(
 export async function pendingByCharge(
   inscriptionId: number,
   transaction?: Transaction,
+  collaborations: CollaborationMode = 'exclude',
 ): Promise<Array<{ charge: Charge; net: number; remaining: number }>> {
-  const ctx = await orderedContext(inscriptionId, [], [], transaction);
+  const ctx = await orderedContext(inscriptionId, [], [], transaction, collaborations);
   if (!ctx) return [];
   return ctx.ordered.map(o => ({ charge: o.charge, net: o.net, remaining: ctx.remaining.get(o.charge.id) ?? 0 }));
 }
@@ -671,8 +688,9 @@ async function orderedContext(
   excludePaymentIds: number[],
   suppressLegacyIds: number[],
   transaction?: Transaction,
+  collaborations: CollaborationMode = 'exclude',
 ): Promise<OrderedContext | null> {
-  const all = await loadNetCharges(inscriptionId, transaction);
+  const all = await loadNetCharges(inscriptionId, transaction, collaborations);
   if (all.length === 0) return null;
   const periodIds = [...new Set(all.map(n => n.charge.schoolPeriodId))];
   const periods = await SchoolPeriod.findAll({ where: { id: periodIds }, transaction });

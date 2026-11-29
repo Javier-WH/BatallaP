@@ -391,6 +391,26 @@ export interface LedgerStudent {
   /** Debts that belong to school periods other than the viewed one. */
   priorPeriods: LedgerPriorPeriod[];
   discounts: LedgerDiscount[];
+  /** Occasional collections of the student: apart from the debt, with their own paid/pending state. */
+  collaborations?: StudentCollaboration[];
+  /** Payments that gave money to any of those collaborations (full payment rows). */
+  collaborationPayments?: any[];
+}
+
+export type CollaborationPhase = 'upcoming' | 'active' | 'ended';
+
+export interface StudentCollaboration {
+  chargeId: number;
+  collaborationId: number | null;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  phase: CollaborationPhase | null;
+  amount: number;
+  currency: string;
+  paid: number;
+  remaining: number;
+  status: 'paid' | 'partial' | 'pending';
 }
 
 /** Charges and payments of one month (or of the non-monthly debts). totalCharged is NET of discounts. */
@@ -586,7 +606,9 @@ export interface PaymentPayload {
   /** Settles enrollment / one-time debts: the payment is not assigned to any month. */
   nonMonthly?: boolean;
   /** Debt scope: 'tuition' = only academic debts (enrollment + monthly fees); 'item' = sellable items only (direct purchase, use with chargeId). Default = every debt in order. */
-  scope?: 'tuition' | 'item';
+  scope?: 'tuition' | 'item' | 'collaboration';
+  /** Only with the automatic scope: also queue the pending collaborations after the regular debts. */
+  includeCollaborations?: boolean;
   /** Idempotency key of the form submission. */
   clientRequestId?: string;
   /** Register even though the server flagged a possible duplicate. */
@@ -889,6 +911,12 @@ export async function listPaymentAudit(inscriptionId: number): Promise<PaymentAu
   return data;
 }
 
+/** Adds, edits or clears (empty text) the note of a payment; shared payments update every row of the group. */
+export async function updatePaymentNotes(id: number, notes: string): Promise<{ id: number; notes: string | null; paymentGroupId: string | null }> {
+  const { data } = await api.put(`/ledger/payments/${id}/notes`, { notes });
+  return data;
+}
+
 export interface PaymentSearchRow {
   id: number;
   paymentDate: string;
@@ -1008,4 +1036,75 @@ export async function createInventoryMovement(
 ): Promise<InventoryMovement> {
   const { data } = await api.post<InventoryMovement>(`/payments/sellable-items/${itemId}/inventory-movements`, payload);
   return data;
+}
+
+// ── Collaborations (occasional collections outside the debt) ──
+
+export interface CollaborationSectionStats {
+  gradeId: number | null; gradeName: string; sectionId: number | null; sectionName: string;
+  students: number; paidStudents: number; collected: number;
+}
+
+export interface CollaborationInfo {
+  id: number;
+  schoolPeriodId: number;
+  name: string;
+  amount: number;
+  currency: string;
+  startDate: string;
+  endDate: string;
+  phase: CollaborationPhase;
+  description: string | null;
+  sections: CollaborationSectionStats[];
+  students: number;
+  paidStudents: number;
+  collected: number;
+  expected: number;
+  /** Present when a section was asked for: whether the collaboration is already there. */
+  appliedToSection: boolean | null;
+}
+
+export interface ApplyCollaborationPayload {
+  schoolPeriodId: number;
+  gradeId: number;
+  sectionId: number;
+  /** Reuse an existing collaboration… */
+  collaborationId?: number;
+  /** …or create a new one. */
+  name?: string;
+  amount?: number;
+  currency?: string;
+  startDate?: string;
+  endDate?: string;
+  description?: string;
+  /** Limit the students (default: the whole section). */
+  inscriptionIds?: number[];
+}
+
+export async function listCollaborations(params: { schoolPeriodId: number; gradeId?: number; sectionId?: number | null }): Promise<CollaborationInfo[]> {
+  const { data } = await api.get<CollaborationInfo[]>('/ledger/collaborations', {
+    params: { ...params, sectionId: params.sectionId ?? undefined },
+  });
+  return data;
+}
+
+export async function applyCollaboration(payload: ApplyCollaborationPayload): Promise<{
+  collaboration: CollaborationInfo; created: number; alreadyHad: number; totalStudents: number;
+}> {
+  const { data } = await api.post('/ledger/collaborations/apply', payload);
+  return data;
+}
+
+export async function updateCollaborationDates(id: number, dates: { startDate: string; endDate: string }): Promise<CollaborationInfo> {
+  const { data } = await api.put(`/ledger/collaborations/${id}`, dates);
+  return data;
+}
+
+export async function removeCollaborationFromSection(id: number, gradeId: number, sectionId: number): Promise<{ removed: number; keptWithPayments: number }> {
+  const { data } = await api.delete(`/ledger/collaborations/${id}/section`, { params: { gradeId, sectionId } });
+  return data;
+}
+
+export async function deleteCollaboration(id: number): Promise<void> {
+  await api.delete(`/ledger/collaborations/${id}`);
 }

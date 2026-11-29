@@ -13,6 +13,7 @@
  * `equivalent`/`equivalentCurrency` when available).
  */
 import { Op, Transaction } from 'sequelize';
+import { COLLABORATION_TYPE } from '@/models/Charge';
 import {
   Charge, ExchangeRate, ExchangeRateType, Inscription, InscriptionDiscount, Payment, PaymentAllocation, SchoolPeriod,
 } from '@/models/index';
@@ -139,9 +140,22 @@ export interface NetCharge {
   net: number;
 }
 
+/**
+ * Whether collaborations (occasional collections, type 'colaboracion') are part of a charge listing.
+ * They are NOT debt: every consumer (debt totals, discounts, carry-over, document hold, the payment
+ * queue) leaves them out unless it explicitly asks for them.
+ */
+export type CollaborationMode = 'exclude' | 'include' | 'only';
+
 /** Active charges of an inscription with the amount owed after discounts (discounts are rules evaluated on read). */
-export async function loadNetCharges(inscriptionId: number, transaction?: Transaction): Promise<NetCharge[]> {
-  const charges = await Charge.findAll({ where: { inscriptionId, active: true }, order: [['id', 'ASC']], transaction });
+export async function loadNetCharges(
+  inscriptionId: number,
+  transaction?: Transaction,
+  collaborations: CollaborationMode = 'exclude',
+): Promise<NetCharge[]> {
+  const typeFilter = collaborations === 'exclude' ? { type: { [Op.ne]: COLLABORATION_TYPE } }
+    : collaborations === 'only' ? { type: COLLABORATION_TYPE } : {};
+  const charges = await Charge.findAll({ where: { inscriptionId, active: true, ...typeFilter }, order: [['id', 'ASC']], transaction });
   if (charges.length === 0) return [];
   const ruleRows = await InscriptionDiscount.findAll({ where: { inscriptionId, active: true }, transaction });
   const rules: DiscountRule[] = ruleRows.map(d => ({
@@ -189,7 +203,7 @@ export async function loadDebtBuckets(
       { model: Charge, as: 'charge', attributes: ['id', 'month'] },
       {
         model: PaymentAllocation, as: 'allocations',
-        include: [{ model: Charge, as: 'charge', attributes: ['id', 'month', 'schoolPeriodId', 'currency'] }],
+        include: [{ model: Charge, as: 'charge', attributes: ['id', 'month', 'schoolPeriodId', 'currency', 'type'] }],
       },
     ],
     transaction,
@@ -240,7 +254,8 @@ export async function loadDebtBuckets(
     if (p.allocations?.length) {
       const seen = new Set<DebtBucket>();
       for (const a of p.allocations) {
-        if (!a.charge) continue;
+        // Money given to a collaboration is not part of the student's debt.
+        if (!a.charge || a.charge.type === COLLABORATION_TYPE) continue;
         const b = bucketFor(a.charge.schoolPeriodId, a.charge.month ?? null);
         if (!seen.has(b)) { b.payments.push(p); seen.add(b); }
         cur(b, a.charge.currency).paid += Number(a.amount);

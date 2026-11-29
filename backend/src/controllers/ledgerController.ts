@@ -4,9 +4,11 @@ import { Op, Transaction, UniqueConstraintError } from 'sequelize';
 import {
   Inscription, Person, Grade, Section, SchoolPeriod,
   Payment, PaymentAllocation, PaymentAuditLog, Charge, ChargeDelivery, Fee, SellableItem, ExchangeRate, ExchangeRateType,
-  InscriptionDiscount, CurrencyDiscount, DiscountReason, StudentGuardian, GuardianProfile, EnrollmentPlan, EnrollmentPlanItem,
+  Collaboration, InscriptionDiscount, CurrencyDiscount, DiscountReason, StudentGuardian, GuardianProfile, EnrollmentPlan, EnrollmentPlanItem,
 } from '@/models/index';
 import { DISCOUNT_KINDS, DISCOUNT_SCOPES } from '@/models/InscriptionDiscount';
+import { COLLABORATION_TYPE } from '@/models/Charge';
+import { collaborationPhase } from '@/controllers/collaborationController';
 import { appliesAtPar, buildDedupeKey, normalizePaymentFields } from '@/services/paymentRulesService';
 import { distributePayment, checkTargetOrder, pendingByCharge, planSharedPayment, releaseOverpaidAllocations, rebalanceAllocations, rebuildAllocations, replanSharedGroups, rebalanceWithGroups, applyDistribution, AllocationPart, AllocationTarget } from '@/services/paymentAllocationService';
 import { randomUUID } from 'crypto';
@@ -229,6 +231,7 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
       include: [
         { model: Fee, as: 'fee', attributes: ['id', 'name', 'amount', 'key'] },
         { model: SellableItem, as: 'sellableItem', attributes: ['id', 'name', 'amount', 'icon', 'iconImage', 'sizes'] },
+        { model: Collaboration, as: 'collaboration', attributes: ['id', 'startDate', 'endDate'], required: false },
         {
           model: ChargeDelivery, as: 'deliveries',
           include: [{ model: Person, as: 'deliveredBy', attributes: ['id', 'firstName', 'lastName'] }],
@@ -332,7 +335,11 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
     // Build student list
     const students = await Promise.all(inscriptions.map(async (insc: any) => {
       const person = insc.student as any;
-      const studentCharges = chargesByInscription[insc.id] || [];
+      // Collaborations (occasional collections) are not debt: they stay out of the buckets, discounts and
+      // totals and are reported on their own (`collaborations`).
+      const allStudentCharges = chargesByInscription[insc.id] || [];
+      const studentCharges = allStudentCharges.filter((c: any) => c.type !== COLLABORATION_TYPE);
+      const collabCharges = allStudentCharges.filter((c: any) => c.type === COLLABORATION_TYPE);
       const studentPayments = paymentsByInscription[insc.id] || [];
 
       // Discounts are rules evaluated here: totalCharged is NET, gross and discount are exposed too
@@ -453,7 +460,7 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
       for (const p of studentPayments as any[]) {
         if (p.allocations?.length) {
           for (const a of p.allocations) {
-            if (!a.charge) continue;
+            if (!a.charge || a.charge.type === COLLABORATION_TYPE) continue;
             addAllocation(bucketForCharge(groupFor(a.charge.schoolPeriodId), a.charge), p, a);
           }
         } else {
@@ -511,6 +518,34 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
           };
         });
 
+      // Per collaboration: what was given (in its own currency), what is left and the payments that paid it.
+      const collabPaid = new Map<number, number>();
+      const collabPayments: any[] = [];
+      for (const p of studentPayments as any[]) {
+        let touches = false;
+        for (const a of p.allocations ?? []) {
+          if (a.charge?.type !== COLLABORATION_TYPE) continue;
+          collabPaid.set(a.chargeId, (collabPaid.get(a.chargeId) ?? 0) + Number(a.amount));
+          touches = true;
+        }
+        if (touches) collabPayments.push(p);
+      }
+      const collaborations = collabCharges.map((c: any) => {
+        const amount = Number(c.amount);
+        const paid = Math.round((collabPaid.get(c.id) ?? 0) * 100) / 100;
+        const remaining = Math.max(Math.round((amount - paid) * 100) / 100, 0);
+        return {
+          chargeId: c.id,
+          collaborationId: c.collaborationId ?? null,
+          name: c.description,
+          startDate: c.collaboration?.startDate ?? null,
+          endDate: c.collaboration?.endDate ?? null,
+          phase: c.collaboration ? collaborationPhase(c.collaboration.startDate, c.collaboration.endDate) : null,
+          amount, currency: c.currency, paid, remaining,
+          status: remaining <= 0.005 ? 'paid' : paid > 0.005 ? 'partial' : 'pending',
+        };
+      });
+
       return {
         inscriptionId: insc.id,
         personId: person?.id,
@@ -525,6 +560,8 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
         enrollment: roundBucket(viewedGroup.enrollment),
         other: roundBucket(viewedGroup.other),
         priorPeriods,
+        collaborations,
+        collaborationPayments: collabPayments,
         discounts: (discountsByInscription[insc.id] || []).map((d: any) => ({
           id: d.id,
           reasonId: d.reasonId,
@@ -951,7 +988,7 @@ export const createPayment = async (req: Request, res: Response) => {
       inscriptionId, schoolPeriodId, feeId, sellableItemId, chargeId,
       month, debtPeriodId, amount, currency, amountVES, exchangeRate,
       method, reference, bank, account, paymentDate, notes, nonMonthly,
-      clientRequestId, allowDuplicate, allowNoDebt, scope,
+      clientRequestId, allowDuplicate, allowNoDebt, scope, includeCollaborations,
     } = req.body;
 
     if (!inscriptionId || !schoolPeriodId || amount === undefined || !currency) {
@@ -979,8 +1016,18 @@ export const createPayment = async (req: Request, res: Response) => {
     if (dayStr > tomorrow) return res.status(400).json({ message: 'La fecha del pago no puede ser futura' });
 
     // A payment for a student with nothing pending is probably a mistake: require explicit confirmation.
-    if (!allowNoDebt && scope !== 'item') {
-      const pending = await pendingByCharge(Number(inscriptionId));
+    // Collaborations (occasional collections) only enter a payment when the user asks for it:
+    // `scope: 'collaboration'` pays only them; `includeCollaborations` queues them last in 'auto'.
+    const withCollaborations = scope === 'auto' || scope === undefined || scope === null ? includeCollaborations === true : false;
+    if (scope === 'collaboration') {
+      const pendingCollabs = (await pendingByCharge(Number(inscriptionId), undefined, 'only')).filter(p => p.remaining > 0.005);
+      const chosen = chargeId ? pendingCollabs.find(p => p.charge.id === Number(chargeId)) : pendingCollabs[0];
+      if (!chosen) {
+        return res.status(400).json({ message: chargeId ? 'La colaboración elegida no está pendiente para este estudiante' : 'El estudiante no tiene colaboraciones pendientes' });
+      }
+    }
+    if (!allowNoDebt && scope !== 'item' && scope !== 'collaboration') {
+      const pending = await pendingByCharge(Number(inscriptionId), undefined, withCollaborations ? 'include' : 'exclude');
       if (!pending.some(p => p.remaining > 0.005)) {
         return res.status(409).json({
           code: 'NO_PENDING_DEBT',
@@ -1034,6 +1081,7 @@ export const createPayment = async (req: Request, res: Response) => {
       month, nonMonthly: !!nonMonthly,
       periodId: finalDebtPeriod ?? Number(schoolPeriodId),
       scope,
+      collaborations: withCollaborations,
     });
     if (scope === 'item') {
       // A chosen item is settled first; without one the payment spreads over every pending item.
@@ -1066,9 +1114,9 @@ export const createPayment = async (req: Request, res: Response) => {
       chargeId: chargeId ?? null,
       month: finalMonth,
       debtPeriodId: finalDebtPeriod,
-      allocationScope: scope === 'item' ? 'item' : scope === 'tuition' ? 'tuition'
+      allocationScope: scope === 'item' ? 'item' : scope === 'tuition' ? 'tuition' : scope === 'collaboration' ? 'collaboration'
         : chargeId ? 'charge' : (month && month !== '__other') ? 'month'
-        : (nonMonthly || month === '__other') ? 'oneTime' : 'auto',
+        : (nonMonthly || month === '__other') ? 'oneTime' : withCollaborations ? 'autoCollab' : 'auto',
       amount: Number(amount),
       currency,
       amountVES: finalAmountVES,
@@ -1527,14 +1575,15 @@ async function hasPendingItemCharge(inscriptionId: number): Promise<boolean> {
  * charge, a month's bucket, month-less debts, or every debt (auto). */
 function paymentTargetFor(args: {
   chargeId?: number | null; month?: string | null; nonMonthly?: boolean;
-  periodId: number; scope?: string;
+  periodId: number; scope?: string; collaborations?: boolean;
 }): AllocationTarget {
+  if (args.scope === 'collaboration') return { kind: 'collaboration', chargeId: args.chargeId ? Number(args.chargeId) : undefined };
   if (args.scope === 'item') return { kind: 'item', chargeId: args.chargeId ? Number(args.chargeId) : undefined };
   if (args.scope === 'tuition') return { kind: 'tuition' };
   if (args.chargeId) return { kind: 'charge', chargeId: Number(args.chargeId) };
   if (args.month && args.month !== '__other') return { kind: 'month', periodId: args.periodId, month: args.month };
   if (args.nonMonthly || args.month === '__other') return { kind: 'oneTime', periodId: args.periodId };
-  return { kind: 'auto' };
+  return args.collaborations ? { kind: 'auto', collaborations: true } : { kind: 'auto' };
 }
 
 // ── Duplicate payment detection ──
@@ -1924,17 +1973,23 @@ export const movePayment = async (req: Request, res: Response) => {
       const fromInscriptionId = row.inscriptionId;
       const snapshot = JSON.stringify(row.toJSON());
 
+      // A payment for a collaboration keeps that nature when it moves to another student.
+      const keptScope = row.allocationScope === 'collaboration' || row.allocationScope === 'autoCollab' ? row.allocationScope : null;
+      const nextScope = scope ?? keptScope ?? 'auto';
       // The old allocations belonged to the previous student's / destination's debts: clear them and distribute again.
-      await row.update({ inscriptionId: target.id, chargeId: null, month: null, debtPeriodId: null, equivalent: null, equivalentCurrency: null, atPar: false, allocationScope: scope ?? 'auto' }, { transaction: t });
+      await row.update({ inscriptionId: target.id, chargeId: null, month: null, debtPeriodId: null, equivalent: null, equivalentCurrency: null, atPar: false, allocationScope: nextScope }, { transaction: t });
       await PaymentAllocation.destroy({ where: { paymentId: row.id }, transaction: t });
       const allocTarget: AllocationTarget = scope === 'item' ? { kind: 'item', chargeId: chargeId ?? undefined }
-        : scope === 'tuition' ? { kind: 'tuition' } : { kind: 'auto' };
+        : scope === 'tuition' ? { kind: 'tuition' }
+        : nextScope === 'collaboration' ? { kind: 'collaboration' }
+        : nextScope === 'autoCollab' ? { kind: 'auto', collaborations: true } : { kind: 'auto' };
       const parts = await distributePayment(row, allocTarget, { transaction: t });
       if (parts.length) {
         await applyDistribution(row, parts, t);
-      } else if (scope === 'item' || scope === 'tuition') {
+      } else if (scope === 'item' || scope === 'tuition' || nextScope === 'collaboration') {
         throw fail(scope === 'item'
           ? 'El estudiante no tiene items vendibles pendientes'
+          : nextScope === 'collaboration' ? 'El estudiante no tiene colaboraciones pendientes'
           : 'El estudiante no tiene inscripción ni mensualidades pendientes');
       } else {
         const alloc = await allocatePayment({
@@ -2323,6 +2378,37 @@ export const getPaymentsReport = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('[getPaymentsReport] Error:', error);
     return res.status(500).json({ message: 'Error al generar el resumen de movimientos' });
+  }
+};
+
+// ── Payment note ──
+
+const PAYMENT_NOTE_MAX = 1000;
+
+/**
+ * PUT /payments/:id/notes  body { notes }
+ * Sets, edits or clears the free-text note of a payment ("pays only half, rest on Monday",
+ * "brought by someone who is not the representative"…). The note describes the physical operation,
+ * so on a payment shared between students every row of the group gets it. Payments of method
+ * 'otro' describe themselves in the note, so it cannot be emptied there.
+ */
+export const updatePaymentNotes = async (req: Request, res: Response) => {
+  try {
+    const payment = await Payment.findByPk(Number(req.params.id));
+    if (!payment) return res.status(404).json({ message: 'Pago no encontrado' });
+    const notes = String(req.body?.notes ?? '').trim();
+    if (notes.length > PAYMENT_NOTE_MAX) {
+      return res.status(400).json({ message: `La nota no puede superar ${PAYMENT_NOTE_MAX} caracteres` });
+    }
+    if (!notes && payment.method === 'otro') {
+      return res.status(400).json({ message: 'Un pago de método "Otro" necesita su descripción en la nota' });
+    }
+    const where = payment.paymentGroupId ? { paymentGroupId: payment.paymentGroupId } : { id: payment.id };
+    await Payment.update({ notes: notes || null }, { where });
+    return res.json({ id: payment.id, notes: notes || null, paymentGroupId: payment.paymentGroupId ?? null });
+  } catch (error) {
+    console.error('[updatePaymentNotes] Error:', error);
+    return res.status(500).json({ message: 'Error al guardar la nota del pago' });
   }
 };
 

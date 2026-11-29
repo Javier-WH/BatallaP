@@ -29,7 +29,11 @@ import {
   deliverItemUnits,
   undoItemDelivery,
   searchPaymentsByReference,
+  updatePaymentNotes,
 } from '@/controllers/ledgerController';
+import {
+  listCollaborations, applyCollaboration, updateCollaborationDates, removeCollaborationFromSection, deleteCollaboration,
+} from '@/controllers/collaborationController';
 
 const router = Router();
 
@@ -62,6 +66,14 @@ router.get('/inscriptions/:id/shared-students', getSharedStudents);
 router.get('/inscriptions/:id/enrollment-plan', getInscriptionPlan);
 router.put('/inscriptions/:id/enrollment-plan', setInscriptionPlan);
 
+// Collaborations: occasional collections charged per student outside the academic plan.
+// Declared BEFORE the generic /:schoolPeriodId/:gradeId/:sectionId route.
+router.get('/collaborations', listCollaborations);
+router.post('/collaborations/apply', applyCollaboration);
+router.put('/collaborations/:id', updateCollaborationDates);
+router.delete('/collaborations/:id/section', removeCollaborationFromSection);
+router.delete('/collaborations/:id', deleteCollaboration);
+
 // GET ledger data for a grade+section in a period
 router.get('/:schoolPeriodId/:gradeId/:sectionId', getLedgerBySection);
 
@@ -77,6 +89,9 @@ router.post('/charges', createCharge);
 
 // POST bulk create charges
 router.post('/charges/bulk', bulkCreateCharges);
+
+// PUT the free-text note of a payment (add / edit / clear)
+router.put('/payments/:id/notes', updatePaymentNotes);
 
 // DELETE a payment
 router.delete('/payments/:id', deletePayment);

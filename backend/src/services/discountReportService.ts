@@ -40,7 +40,7 @@ export async function discountSavings(discounts: InscriptionDiscount[]): Promise
   const inscriptionIds = [...new Set(discounts.map(d => d.inscriptionId))];
   for (const inscriptionId of inscriptionIds) {
     const [charges, ruleRows, inscription] = await Promise.all([
-      Charge.findAll({ where: { inscriptionId, active: true }, order: [['id', 'ASC']] }),
+      Charge.findAll({ where: { inscriptionId, active: true, type: { [Op.ne]: 'colaboracion' } }, order: [['id', 'ASC']] }),
       InscriptionDiscount.findAll({ where: { inscriptionId, active: true }, order: [['id', 'ASC']] }),
       Inscription.findByPk(inscriptionId, { attributes: ['id', 'schoolPeriodId'] }),
     ]);
