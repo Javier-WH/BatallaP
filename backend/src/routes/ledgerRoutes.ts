@@ -28,6 +28,7 @@ import {
   deleteInscriptionDiscount,
   deliverItemUnits,
   undoItemDelivery,
+  searchPaymentsByReference,
 } from '@/controllers/ledgerController';
 
 const router = Router();
@@ -86,6 +87,9 @@ router.post('/payments/:id/re-share', reSharePayment);
 
 // GET corrections (deleted / moved payments) of a student
 router.get('/payments/audit', listPaymentAudit);
+
+// GET payments whose reference matches the query (locate where a payment landed)
+router.get('/payments/search', searchPaymentsByReference);
 
 // GET flat list of registered payments (movements summary sheet)
 router.get('/payments/report', getPaymentsReport);

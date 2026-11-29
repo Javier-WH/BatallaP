@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { ItemGlyph } from './itemIcons';
 import PaymentsReportModal from './components/PaymentsReportModal';
+import PaymentSearchModal from './components/PaymentSearchModal';
 import DmyDateInput from './components/DmyDateInput';
 import InscriptionPlanModal from './components/InscriptionPlanModal';
 import PaymentCorrectionModal, { type CorrectionMode } from './components/PaymentCorrectionModal';
@@ -184,6 +185,9 @@ function TransactionRow({ txn, index, onCorrect, bucketChargeIds }: {
     <span key={i} className="block truncate">
       → {Number(a.amount).toFixed(2)} {a.charge?.currency ?? '—'}
       {a.charge?.description ? ` · ${a.charge.description}` : ''}
+      {/* A bare "Mensualidad" is ambiguous: disambiguate with the month it settles. */}
+      {a.charge?.month && !(a.charge?.description ?? '').includes(MONTH_FULL[a.charge.month] ?? '\0') && !(a.charge?.description ?? '').includes(a.charge.month)
+        ? ` (${MONTH_FULL[a.charge.month] ?? a.charge.month})` : ''}
       {a.atPar ? ' · a la par' : ''}
       {Number(a.bonus) > 0.005 && (
         <span className="text-[#0F7A45]"> · incl. {Number(a.bonus).toFixed(2)} {a.charge?.currency ?? ''} de descuento{a.currencyDiscount?.name ? ` (${a.currencyDiscount.name})` : ''}</span>
@@ -1436,7 +1440,10 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
         </div>
         <form onSubmit={handleSubmit} className="p-4 grid grid-cols-2 gap-3">
           <Field label="Estudiante" className="col-span-2">
-            <select value={form.studentId} onChange={set('studentId')} required className={inputCls}>
+            {/* Highlighted: the whole payment hangs on who it is registered to. */}
+            <select value={form.studentId} onChange={set('studentId')} required
+              className={`${inputCls} ${form.studentId ? 'font-bold' : ''}`}
+              style={form.studentId ? { borderColor: '#2F5EA8', boxShadow: '0 0 0 2px rgba(47,94,168,0.30)', backgroundColor: '#EEF3FC', color: '#1E4478' } : undefined}>
               <option value="" disabled>Seleccionar…</option>
               {students.map(s => <option key={s.inscriptionId} value={s.inscriptionId}>{s.rosterNumber != null ? `${s.rosterNumber}. ` : ''}{s.name}</option>)}
             </select>
@@ -1948,6 +1955,7 @@ export default function PaymentLedger() {
   // Withdrawn-debt flow: search modal + the picked student injected into AddChargeModal.
   const [withdrawnModal, setWithdrawnModal] = useState(false);
   const [reportModal, setReportModal] = useState(false);
+  const [paymentSearchModal, setPaymentSearchModal] = useState(false);
   const [extraChargeStudent, setExtraChargeStudent] = useState<LedgerStudent | null>(null);
 
   // Load sections when period changes
@@ -2392,6 +2400,13 @@ export default function PaymentLedger() {
               </button>
             </div>
             <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
+              <button type="button" onClick={() => setPaymentSearchModal(true)}
+                title="Buscar un pago por su referencia en todas las secciones y períodos"
+                className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
+                <Search size={14} /> Buscar pago
+              </button>
+            </div>
+            <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
               <button type="button" onClick={() => setReportModal(true)}
                 title="Resumen de pagos y entregas de items de todas las secciones: filtrar por fecha o usuario, totales e impresión"
                 className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
@@ -2783,6 +2798,26 @@ export default function PaymentLedger() {
       )}
 
       {reportModal && <PaymentsReportModal onClose={() => setReportModal(false)} />}
+      {paymentSearchModal && (
+        <PaymentSearchModal
+          onClose={() => setPaymentSearchModal(false)}
+          onLocate={(row) => {
+            setPaymentSearchModal(false);
+            // Only sections of the period open in the ledger can be navigated to.
+            if (row.schoolPeriodId !== schoolPeriodId || row.gradeId == null) {
+              setFlash(`El pago está registrado en ${row.student} (${[row.gradeName, row.sectionName].filter(Boolean).join(' — ') || 'sin sección'}${row.periodName ? `, ${row.periodName}` : ''})`);
+              setTimeout(() => setFlash(null), 6000);
+              return;
+            }
+            const target = sections.find(sec => sec.gradeId === row.gradeId && sec.sectionId === row.sectionId);
+            if (target) {
+              setSelectedSection(target);
+              // Filter the table by the student's surname so the row is easy to spot.
+              setQuery(row.student.split(',')[0]?.trim() ?? '');
+            }
+          }}
+        />
+      )}
 
       {withdrawnModal && (
         <WithdrawnDebtModal

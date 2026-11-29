@@ -880,6 +880,38 @@ export async function listPaymentAudit(inscriptionId: number): Promise<PaymentAu
   return data;
 }
 
+export interface PaymentSearchRow {
+  id: number;
+  paymentDate: string;
+  createdAt: string;
+  inscriptionId: number;
+  student: string;
+  document: string | null;
+  gradeId: number | null;
+  sectionId: number | null;
+  gradeName: string | null;
+  sectionName: string | null;
+  schoolPeriodId: number | null;
+  periodName: string | null;
+  method: string;
+  amount: number;
+  currency: string;
+  amountVES: number | null;
+  reference: string | null;
+  bank: string | null;
+  account: string | null;
+  notes: string | null;
+  paymentGroupId: string | null;
+  registeredBy: string | null;
+  allocations: { amount: number; currency: string | null; description: string | null; month: string | null }[];
+}
+
+/** Locates every payment whose reference matches the query (full or last-4 digits). */
+export async function searchPaymentsByReference(q: string): Promise<PaymentSearchRow[]> {
+  const { data } = await api.get<PaymentSearchRow[]>('/ledger/payments/search', { params: { q } });
+  return data;
+}
+
 export async function deleteCharge(id: number): Promise<void> {
   await api.delete(`/ledger/charges/${id}`);
 }

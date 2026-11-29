@@ -2260,6 +2260,89 @@ export const getPaymentsReport = async (req: Request, res: Response) => {
   }
 };
 
+// ── Search payments by reference ──
+
+/**
+ * GET /payments/search?q= — locates every payment whose reference matches the query.
+ * Bank methods only store the LAST 4 digits of the operation, so a full reference typed
+ * by the user is also matched by its trailing digits. Answers where each payment landed
+ * (student, grade/section, allocations) so duplicates — which should not exist — are visible.
+ */
+export const searchPaymentsByReference = async (req: Request, res: Response) => {
+  try {
+    const q = String(req.query.q ?? '').trim();
+    if (q.length < 2) {
+      return res.status(400).json({ message: 'Escriba al menos 2 caracteres de la referencia' });
+    }
+    const digits = q.replace(/\D/g, '');
+    const last4 = digits.length >= 4 ? digits.slice(-4) : null;
+
+    const or: any[] = [{ reference: { [Op.like]: `%${q}%` } }];
+    if (last4 && last4 !== q) or.push({ reference: last4 });
+
+    const payments = await Payment.findAll({
+      where: { reference: { [Op.ne]: null }, [Op.or]: or },
+      include: [
+        { model: Person, as: 'registeredBy', attributes: ['id', 'firstName', 'lastName'] },
+        {
+          model: Inscription, as: 'inscription',
+          include: [
+            { model: Person, as: 'student', attributes: ['id', 'firstName', 'lastName', 'documentType', 'document'] },
+            { model: Grade, as: 'grade', attributes: ['id', 'name'] },
+            { model: Section, as: 'section', attributes: ['id', 'name'] },
+            { model: SchoolPeriod, as: 'period', attributes: ['id', 'name'] },
+          ],
+        },
+        {
+          model: PaymentAllocation, as: 'allocations',
+          include: [{ model: Charge, as: 'charge', attributes: ['id', 'type', 'month', 'currency', 'description'] }],
+        },
+      ],
+      order: [['paymentDate', 'DESC'], ['id', 'DESC']],
+      limit: 100,
+    });
+
+    const rows = payments.map((p: any) => {
+      const insc = p.inscription;
+      const student = insc?.student;
+      return {
+        id: p.id,
+        paymentDate: p.paymentDate,
+        createdAt: p.createdAt,
+        inscriptionId: p.inscriptionId,
+        student: student ? `${student.lastName}, ${student.firstName}` : '—',
+        document: student?.document ?? null,
+        gradeId: insc?.grade?.id ?? null,
+        sectionId: insc?.section?.id ?? null,
+        gradeName: insc?.grade?.name ?? null,
+        sectionName: insc?.section?.name ?? null,
+        schoolPeriodId: insc?.period?.id ?? null,
+        periodName: insc?.period?.name ?? null,
+        method: p.method,
+        amount: Number(p.amount),
+        currency: p.currency,
+        amountVES: p.amountVES != null ? Number(p.amountVES) : null,
+        reference: p.reference,
+        bank: p.bank,
+        account: p.account,
+        notes: p.notes,
+        paymentGroupId: p.paymentGroupId ?? null,
+        registeredBy: p.registeredBy ? `${p.registeredBy.firstName} ${p.registeredBy.lastName}` : null,
+        allocations: (p.allocations ?? []).map((a: any) => ({
+          amount: Number(a.amount),
+          currency: a.charge?.currency ?? null,
+          description: a.charge?.description ?? a.charge?.type ?? null,
+          month: a.charge?.month ?? null,
+        })),
+      };
+    });
+    return res.json(rows);
+  } catch (error) {
+    console.error('[searchPaymentsByReference] Error:', error);
+    return res.status(500).json({ message: 'Error al buscar pagos por referencia' });
+  }
+};
+
 // ── Delete a charge ──
 
 export const deleteCharge = async (req: Request, res: Response) => {
