@@ -17,10 +17,11 @@ interface InscriptionDiscountAttributes {
   note: string | null;
   active: boolean;
   createdByPersonId: number | null;
+  clientRequestId: string | null; // idempotency key of the form submission
 }
 
 interface InscriptionDiscountCreationAttributes
-  extends Optional<InscriptionDiscountAttributes, 'id' | 'fromMonth' | 'toMonth' | 'note' | 'active' | 'createdByPersonId'> {}
+  extends Optional<InscriptionDiscountAttributes, 'id' | 'fromMonth' | 'toMonth' | 'note' | 'active' | 'createdByPersonId' | 'clientRequestId'> {}
 
 class InscriptionDiscount extends Model<InscriptionDiscountAttributes, InscriptionDiscountCreationAttributes>
   implements InscriptionDiscountAttributes {
@@ -35,6 +36,7 @@ class InscriptionDiscount extends Model<InscriptionDiscountAttributes, Inscripti
   public note!: string | null;
   public active!: boolean;
   public createdByPersonId!: number | null;
+  public clientRequestId!: string | null;
 
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -68,6 +70,7 @@ InscriptionDiscount.init(
     note: { type: DataTypes.TEXT, allowNull: true },
     active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
     createdByPersonId: { type: DataTypes.INTEGER, allowNull: true },
+    clientRequestId: { type: DataTypes.STRING(64), allowNull: true, unique: true },
   },
   {
     sequelize,

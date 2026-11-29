@@ -25,7 +25,11 @@ export interface ChargeSyncPlan {
   schoolPeriodId: number;
   create: PlanEntry[];
   reactivate: Array<PlanEntry & { chargeId: number }>;
-  update: Array<PlanEntry & { chargeId: number; previousAmount: number }>;
+  update: Array<PlanEntry & {
+    chargeId: number; previousAmount: number; previousCurrency: string;
+    /** The debt already received payments: its allocations must be rebuilt after the update. */
+    hasPayments: boolean;
+  }>;
   /** Plan debts the plan in force no longer includes and that can be retired (no payments/deliveries). */
   retire: Array<{ inscriptionId: number; chargeId: number; description: string | null; amount: number; currency: string }>;
   /** Obsolete plan debts that already have payments/deliveries and are therefore kept. */
@@ -57,7 +61,14 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export async function planPeriodChargeSync(
   schoolPeriodId: number,
   transaction?: Transaction,
-  options: { inscriptionId?: number } = {},
+  options: {
+    inscriptionId?: number;
+    /**
+     * Student plan change: retarget debts even when they already have payments (the caller then
+     * rebuilds the payment allocations). Without it, debts that received money are never re-denominated.
+     */
+    retargetPaid?: boolean;
+  } = {},
 ): Promise<ChargeSyncPlan> {
   const period = await SchoolPeriod.findByPk(schoolPeriodId, { transaction });
   if (!period) throw new Error('Período no encontrado');
@@ -176,8 +187,12 @@ export async function planPeriodChargeSync(
         // allocations are recorded in the old currency and would misstate.
         const touched = (paidByCharge.get(found.id) ?? 0) > 0
           || !!(found.month && (paidByMonth.get(`${insc.id}|${found.month}`) ?? 0) > 0);
-        if (isFullyPaid(found) || (found.currency !== entry.currency && touched)) plan.skippedPaid++;
-        else plan.update.push({ inscriptionId: insc.id, chargeId: found.id, entry, previousAmount: Number(found.amount) });
+        const hasPayments = touched || isFullyPaid(found);
+        if (!options.retargetPaid && (isFullyPaid(found) || (found.currency !== entry.currency && touched))) plan.skippedPaid++;
+        else plan.update.push({
+          inscriptionId: insc.id, chargeId: found.id, entry, previousAmount: Number(found.amount),
+          previousCurrency: found.currency, hasPayments,
+        });
       }
     }
   }

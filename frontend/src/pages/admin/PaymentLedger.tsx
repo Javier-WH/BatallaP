@@ -273,7 +273,9 @@ function TransactionRow({ txn, index, onCorrect, bucketChargeIds }: {
         )}
       </div>
       <div className={`order-7 @[800px]:order-none w-full @[800px]:w-44 shrink-0 border-r border-[#E4E6EB] ${txn.reference || txn.bank || txn.account ? 'flex' : 'hidden @[800px]:flex'} flex-col justify-center px-2.5 text-xs text-[#6B7280] py-2 min-w-0`}>
-        <span className="font-mono truncate">{txn.reference || '—'}</span>
+        {txn.reference
+          ? <span className="font-mono font-bold text-sm tracking-wide text-[#8A3B00] bg-[#FFF1C2] border border-[#F0C75E] px-1.5 py-0.5 self-start truncate max-w-full" title="Referencia del pago">{txn.reference}</span>
+          : <span className="font-mono truncate">—</span>}
         {(txn.bank || txn.account) && <span className="text-[10px] truncate" title={txn.bank || txn.account}>{txn.bank || txn.account}</span>}
       </div>
       <div className="order-6 @[800px]:order-none w-36 @[800px]:w-44 shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 text-xs text-[#4B5563] py-2 min-w-0">
@@ -809,10 +811,13 @@ function ChargeDeliveries({ charge, onChanged }: { charge: any; onChanged: () =>
   const delivered = deliveredOf(charge);
   const pending = qtyTotal - delivered;
 
+  // Synchronous lock: a second click before the re-render must not hand over the units twice.
+  const busy = useRef(false);
   const submit = async () => {
     const q = Math.round(Number(qty || pending));
-    if (!q || q < 1) return;
+    if (!q || q < 1 || busy.current) return;
     if (sizes.length && !size) { alert('Elige la talla entregada'); return; }
+    busy.current = true;
     setSaving(true);
     try {
       const res = await deliverItemUnits(charge.id, { quantity: q, size: size || undefined, note: note.trim() || undefined });
@@ -822,17 +827,22 @@ function ChargeDeliveries({ charge, onChanged }: { charge: any; onChanged: () =>
     } catch (err: any) {
       alert(err?.response?.data?.message ?? 'Error al registrar la entrega');
     } finally {
+      busy.current = false;
       setSaving(false);
     }
   };
 
   const undo = async (d: any) => {
+    if (busy.current) return;
     if (!confirm(`¿Deshacer la entrega de ${d.quantity} unidad(es)?`)) return;
+    busy.current = true;
     try {
       await undoItemDelivery(d.id);
       onChanged();
     } catch (err: any) {
       alert(err?.response?.data?.message ?? 'Error al deshacer la entrega');
+    } finally {
+      busy.current = false;
     }
   };
 
@@ -1664,7 +1674,7 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
   prefill: { studentId?: number; month?: string } | {};
   monthlyFee: { amount: number; currency: string } | null;
   onClose: () => void;
-  onSubmit: (form: any) => void;
+  onSubmit: (form: any) => Promise<void> | void;
 }) {
   const [form, setForm] = useState({
     studentId: (prefill as any).studentId || '',
@@ -1679,6 +1689,11 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
   const [lines, setLines] = useState<{ sellableItemId: string; quantity: string }[]>([{ sellableItemId: '', quantity: '1' }]);
   // Opt-in: whether money already allocated to other debts should re-flow into the new one(s).
   const [redistribute, setRedistribute] = useState(false);
+  // Double-click / lag protection: one id per modal opening (the server returns the debt already created
+  // for a repeated id) plus a synchronous in-flight lock and a visible "registering" state.
+  const [requestId] = useState(() => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`));
+  const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
   const selectedPeriod = periods.find(p => p.id === Number(form.periodId));
   const isCurrentPeriod = Number(form.periodId) === currentPeriodId;
   // Months follow the billing calendar of the chosen debt period
@@ -1724,12 +1739,24 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
     return acc;
   }, {});
 
+  const send = async (payload: any) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSubmitting(true);
+    try {
+      await onSubmit({ ...payload, clientRequestId: requestId });
+    } finally {
+      inFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.studentId) return;
+    if (!form.studentId || inFlight.current) return;
     if (form.type === 'item') {
       if (filledLines.length === 0) return;
-      onSubmit({
+      send({
         ...form,
         redistribute,
         itemLines: filledLines.map(l => {
@@ -1745,7 +1772,7 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
       return;
     }
     if (!form.amount || !form.description) return;
-    onSubmit({ ...form, redistribute });
+    send({ ...form, redistribute });
   };
 
   return (
@@ -1850,8 +1877,9 @@ function AddChargeModal({ students, months, periods, currentPeriodId, feeByMonth
             <button type="button" onClick={onClose} className="text-sm font-semibold px-3 py-1.5 border border-[#C5CAD2] hover:bg-[#F4F5F8]">
               Cancelar
             </button>
-            <button type="submit" className="text-sm font-semibold px-3 py-1.5 bg-[#8A5A00] text-white hover:bg-[#6B4500]">
-              Registrar deuda
+            <button type="submit" disabled={submitting}
+              className="text-sm font-semibold px-3 py-1.5 bg-[#8A5A00] text-white hover:bg-[#6B4500] disabled:opacity-60 disabled:cursor-not-allowed">
+              {submitting ? 'Registrando…' : 'Registrar deuda'}
             </button>
           </div>
         </form>
@@ -2235,7 +2263,7 @@ export default function PaymentLedger() {
       };
       if (form.type === 'item' && Array.isArray(form.itemLines)) {
         // One debt per item line, created together.
-        await bulkCreateCharges(form.itemLines.map((l: any) => ({ ...base, type: 'item', ...l })), form.redistribute === true);
+        await bulkCreateCharges(form.itemLines.map((l: any) => ({ ...base, type: 'item', ...l })), form.redistribute === true, form.clientRequestId);
         setFlash(`${form.itemLines.length} deuda(s) de items registrada(s) · ${MONTH_FULL[form.month] || 'no mensual'}`);
       } else {
         await createCharge({
@@ -2245,6 +2273,7 @@ export default function PaymentLedger() {
           amount: parseFloat(form.amount),
           currency: form.currency,
           redistribute: form.redistribute === true,
+          clientRequestId: form.clientRequestId,
         });
         setFlash(`Deuda de ${form.amount} ${form.currency} registrada · ${MONTH_FULL[form.month] || 'no mensual'}`);
       }

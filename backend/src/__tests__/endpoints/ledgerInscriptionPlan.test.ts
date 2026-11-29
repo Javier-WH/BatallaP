@@ -1,7 +1,7 @@
 import request from 'supertest';
 import app from '@/app';
 import {
-  Charge, EnrollmentPlan, EnrollmentPlanItem, ExchangeRateType, Fee, PersonRole, Payment, SellableItem,
+  Charge, EnrollmentPlan, EnrollmentPlanItem, ExchangeRate, ExchangeRateType, Fee, PersonRole, Payment, PaymentAllocation, SellableItem,
 } from '@/models/index';
 import {
   createAcademicStructure, createTestInscription, createTestRole, createTestUser,
@@ -121,5 +121,42 @@ describe('Ledger: enrollment plan per student', () => {
     expect(preview.body.retire.charges).toBe(0);
     expect(preview.body.generate.charges).toBe(0);
     expect((await planChargesOf(regular.id)).some(c => c.type === 'item')).toBe(false);
+  });
+
+  it('switching to a plan in another currency recalculates the debts that already have payments and re-spreads the money', async () => {
+    await setup();
+    const usd = await ExchangeRateType.findOne({ where: { code: `USD_P${ctx.period.id}` } });
+    const eur = await ExchangeRateType.create({ code: `EUR_P${ctx.period.id}`, name: 'Euro', currency: 'EUR', isDefault: false, active: true } as any);
+    const day = new Date().toISOString().slice(0, 10);
+    await ExchangeRate.create({ exchangeRateTypeId: usd!.id, rate: 40, date: day } as any);
+    await ExchangeRate.create({ exchangeRateTypeId: eur.id, rate: 50, date: day } as any);
+    const euroPlan = await EnrollmentPlan.create({ schoolPeriodId: ctx.period.id, targetExchangeRateTypeId: eur.id, conversionMode: 'same_amount', name: 'Plan en euros', effectiveMonth: 'Sep', autoApply: false } as any);
+    const fees = await Fee.findAll({ where: { schoolPeriodId: ctx.period.id, key: ['matricula', 'gastos_administrativos'] } });
+    for (const f of fees) await EnrollmentPlanItem.create({ enrollmentPlanId: euroPlan.id, itemType: 'fee', feeId: f.id, quantity: 1 } as any);
+
+    const insc = await student();
+    await generateChargesForInscription(insc.id);
+    // 30 USD paid at 40 Bs/USD = 1200 Bs, spread over the USD enrollment debts.
+    await agent.post('/api/ledger/payments').send({
+      inscriptionId: insc.id, schoolPeriodId: ctx.period.id, method: 'efectivo', currency: 'USD', amount: 30,
+      paymentDate: day, allowDuplicate: true,
+    }).expect(201);
+
+    const dry = await putPlan(insc.id, { enrollmentPlanId: euroPlan.id, dryRun: true }).expect(200);
+    expect(dry.body.update.length).toBeGreaterThan(0);
+    expect(dry.body.update.some((u: any) => u.hasPayments)).toBe(true);
+
+    const applied = await putPlan(insc.id, { enrollmentPlanId: euroPlan.id }).expect(200);
+    expect(applied.body.updated).toBeGreaterThan(0);
+
+    const enrollment = (await planChargesOf(insc.id)).filter(c => ['matricula', 'gastos_administrativos'].includes(c.type));
+    expect(enrollment.length).toBe(2);
+    expect(enrollment.every(c => c.currency === 'EUR')).toBe(true);
+
+    // The payment now sits on the EUR debts: 1200 Bs at 50 Bs/EUR = 24 EUR; nothing is left on stale USD debts.
+    const allocs = await PaymentAllocation.findAll({ where: { chargeId: enrollment.map(c => c.id) } });
+    expect(allocs.reduce((sum, a) => sum + Number(a.amount), 0)).toBeCloseTo(24, 1);
+    const all = await PaymentAllocation.findAll({ include: [{ model: Payment, as: 'payment', where: { inscriptionId: insc.id } }] });
+    expect(all.length).toBe(allocs.length);
   });
 });

@@ -680,12 +680,18 @@ export const setInscriptionPlan = async (req: Request, res: Response) => {
       }
     }
     await inscription.update({ enrollmentPlanId: planId }, { transaction: t });
-    const plan = await planPeriodChargeSync(inscription.schoolPeriodId, t, { inscriptionId: inscription.id });
+    // Changing a student's plan retargets their debts even when they already have payments
+    // (e.g. a plan in another currency); the payments are re-spread right after.
+    const plan = await planPeriodChargeSync(inscription.schoolPeriodId, t, { inscriptionId: inscription.id, retargetPaid: true });
     const retireObsolete = req.body?.retireObsolete !== false;
     const summary = summarizeChargeSyncPlan(plan);
     const detail = {
       create: plan.create.map(c => ({ description: c.entry.description, amount: c.entry.amount, currency: c.entry.currency })),
       retire: plan.retire.map(r => ({ description: r.description, amount: r.amount, currency: r.currency })),
+      update: plan.update.map(u => ({
+        description: u.entry.description, amount: u.entry.amount, currency: u.entry.currency,
+        previousAmount: u.previousAmount, previousCurrency: u.previousCurrency, hasPayments: u.hasPayments,
+      })),
       keptWithPayments: plan.keptObsolete,
     };
     if (req.body?.dryRun === true) {
@@ -693,6 +699,9 @@ export const setInscriptionPlan = async (req: Request, res: Response) => {
       return res.json({ dryRun: true, ...summary, ...detail });
     }
     const result = await applyChargeSyncPlan(plan, t, { retireObsolete });
+    // Debts that already had money changed amount/currency: their allocations were recorded in the old
+    // terms, so the student's payments (and shared payments) are spread again over the new debts.
+    if (plan.update.some(u => u.hasPayments)) await rebalanceWithGroups([inscription.id], t);
     await t.commit();
     return res.json({ dryRun: false, enrollmentPlanId: planId, ...result, ...detail, retire: retireObsolete ? detail.retire : [] });
   } catch (error) {
@@ -774,10 +783,17 @@ export const createInscriptionDiscount = async (req: Request, res: Response) => 
     if (!inscription) return res.status(404).json({ message: 'Inscripción no encontrada' });
     const period = await SchoolPeriod.findByPk(inscription.schoolPeriodId);
     const { reasonId, kind, value, appliesTo = 'todo', fromMonth, toMonth, note } = req.body ?? {};
+    const key = requestKey(req.body?.clientRequestId);
+    // Same submission repeated (double click / lag): answer with the discount already created.
+    if (key) {
+      const existing = await InscriptionDiscount.findOne({ where: { clientRequestId: key } });
+      if (existing) return res.status(200).json(discountView(existing));
+    }
     const error = await validateDiscount({ reasonId, kind, value, appliesTo, fromMonth, toMonth }, period);
     if (error) return res.status(400).json({ message: error });
 
     const created = await InscriptionDiscount.create({
+      clientRequestId: key,
       inscriptionId: inscription.id,
       reasonId: Number(reasonId),
       kind,
@@ -793,6 +809,10 @@ export const createInscriptionDiscount = async (req: Request, res: Response) => 
     await rebalanceAfterDiscount(inscription.id);
     return res.status(201).json(discountView(created));
   } catch (error) {
+    if (error instanceof UniqueConstraintError && requestKey(req.body?.clientRequestId)) {
+      const winner = await InscriptionDiscount.findOne({ where: { clientRequestId: requestKey(req.body.clientRequestId)! } });
+      if (winner) return res.status(200).json(discountView(winner));
+    }
     console.error('[createInscriptionDiscount] Error:', error);
     return res.status(500).json({ message: 'Error al crear el descuento' });
   }
@@ -816,6 +836,12 @@ export const settleInscriptionDiscount = async (req: Request, res: Response) => 
     if (!inscription) return res.status(404).json({ message: 'Inscripción no encontrada' });
     const period = await SchoolPeriod.findByPk(inscription.schoolPeriodId);
     const { reasonId, target, month, note, dryRun } = req.body ?? {};
+    const key = requestKey(req.body?.clientRequestId);
+    // Same submission repeated: the first one already waived the balance (a second would find nothing owed and fail).
+    if (key && dryRun !== true) {
+      const existing = await InscriptionDiscount.findOne({ where: { clientRequestId: key } });
+      if (existing) return res.status(200).json(discountView(existing));
+    }
     if (target !== 'enrollment' && target !== 'month') return res.status(400).json({ message: 'Indique qué completar: la inscripción o un mes' });
     if (target === 'month' && !month) return res.status(400).json({ message: 'Indique el mes a completar' });
 
@@ -847,6 +873,7 @@ export const settleInscriptionDiscount = async (req: Request, res: Response) => 
     if (dryRun === true) return res.json({ dryRun: true, amount, currency, label });
 
     const created = await InscriptionDiscount.create({
+      clientRequestId: key,
       inscriptionId: inscription.id,
       reasonId: Number(reasonId),
       kind: 'fixed',
@@ -859,6 +886,10 @@ export const settleInscriptionDiscount = async (req: Request, res: Response) => 
     await rebalanceAfterDiscount(inscription.id);
     return res.status(201).json(discountView(created));
   } catch (error) {
+    if (error instanceof UniqueConstraintError && requestKey(req.body?.clientRequestId)) {
+      const winner = await InscriptionDiscount.findOne({ where: { clientRequestId: requestKey(req.body.clientRequestId)! } });
+      if (winner) return res.status(200).json(discountView(winner));
+    }
     console.error('[settleInscriptionDiscount] Error:', error);
     return res.status(500).json({ message: 'Error al completar el saldo con un descuento' });
   }
@@ -1582,6 +1613,11 @@ async function findDuplicatePayment(args: {
   return recent ? describeDuplicate(recent) : null;
 }
 
+// ── Idempotency of form submissions ──
+
+/** Idempotency key sent by a form: the same key always means the same submission (double click, lagging retry). */
+const requestKey = (value: unknown): string | null => String(value ?? '').trim().slice(0, 64) || null;
+
 // ── Create a charge (debt) ──
 
 export const createCharge = async (req: Request, res: Response) => {
@@ -1591,6 +1627,7 @@ export const createCharge = async (req: Request, res: Response) => {
       type, month, description, amount, currency, amountVES, dueDate, quantity,
       redistribute,
     } = req.body;
+    const key = requestKey(req.body.clientRequestId);
 
     if (!inscriptionId || !schoolPeriodId || !type || !description || amount === undefined || !currency) {
       return res.status(400).json({ message: 'inscriptionId, schoolPeriodId, type, description, amount y currency son requeridos' });
@@ -1598,6 +1635,12 @@ export const createCharge = async (req: Request, res: Response) => {
     if (!(Number(amount) > 0)) return res.status(400).json({ message: 'El monto de la deuda debe ser mayor que cero' });
     if (!(await Inscription.findByPk(Number(inscriptionId), { attributes: ['id'] }))) {
       return res.status(404).json({ message: 'Inscripción no encontrada' });
+    }
+
+    // Same submission repeated (double click / lag): answer with the debt already created.
+    if (key) {
+      const existing = await Charge.findOne({ where: { clientRequestId: key } });
+      if (existing) return res.status(200).json(existing);
     }
 
     // The charge's period is the period the debt belongs to — it may differ
@@ -1639,6 +1682,7 @@ export const createCharge = async (req: Request, res: Response) => {
       quantity: Math.max(1, Math.round(Number(quantity ?? 1)) || 1),
       dueDate: dueDate ? new Date(dueDate) : null,
       active: true,
+      clientRequestId: key,
     });
 
     // Redistribution of money already allocated is opt-in: only when the caller
@@ -1650,6 +1694,11 @@ export const createCharge = async (req: Request, res: Response) => {
     }
     return res.status(201).json(charge);
   } catch (error) {
+    if (error instanceof UniqueConstraintError && requestKey(req.body?.clientRequestId)) {
+      // Lost a race against an identical submission: report the debt that won.
+      const winner = await Charge.findOne({ where: { clientRequestId: requestKey(req.body.clientRequestId)! } });
+      if (winner) return res.status(200).json(winner);
+    }
     console.error('[createCharge] Error:', error);
     return res.status(500).json({ message: 'Error al crear deuda' });
   }
@@ -1664,6 +1713,16 @@ export const bulkCreateCharges = async (req: Request, res: Response) => {
     if (!Array.isArray(charges) || charges.length === 0) {
       await t.rollback();
       return res.status(400).json({ message: 'Se requiere un array de charges' });
+    }
+    // One key per submission; every row derives its own (`key:index`) so each stays unique.
+    const batchKey = requestKey(req.body.clientRequestId);
+    const rowKey = (i: number) => (batchKey ? `${batchKey}:${i}`.slice(0, 64) : null);
+    if (batchKey) {
+      const already = await Charge.count({ where: { clientRequestId: { [Op.like]: `${batchKey}:%` } }, transaction: t });
+      if (already > 0) {
+        await t.rollback();
+        return res.status(200).json({ created: already, duplicate: true });
+      }
     }
     const periodIds = [...new Set(charges.map(c => Number(c.schoolPeriodId)).filter(Boolean))];
     const debtPeriods = await SchoolPeriod.findAll({ where: { id: { [Op.in]: periodIds } }, transaction: t });
@@ -1683,7 +1742,8 @@ export const bulkCreateCharges = async (req: Request, res: Response) => {
       vesRate.set(cur, rate ? Number(rate.rate) : null);
     }
 
-    const created = await Charge.bulkCreate(charges.map(c => ({
+    const created = await Charge.bulkCreate(charges.map((c, i) => ({
+      clientRequestId: rowKey(i),
       inscriptionId: Number(c.inscriptionId),
       schoolPeriodId: Number(c.schoolPeriodId),
       feeId: c.feeId ?? null,
@@ -1713,6 +1773,12 @@ export const bulkCreateCharges = async (req: Request, res: Response) => {
     return res.status(201).json({ created: created.length });
   } catch (error) {
     await t.rollback();
+    const batchKey = requestKey(req.body?.clientRequestId);
+    if (error instanceof UniqueConstraintError && batchKey) {
+      // Lost a race against an identical submission: report the rows that won.
+      const already = await Charge.count({ where: { clientRequestId: { [Op.like]: `${batchKey}:%` } } });
+      if (already > 0) return res.status(200).json({ created: already, duplicate: true });
+    }
     console.error('[bulkCreateCharges] Error:', error);
     return res.status(500).json({ message: 'Error al crear deudas masivamente' });
   }

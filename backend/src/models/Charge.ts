@@ -26,10 +26,11 @@ interface ChargeAttributes {
   active: boolean;
   source: ChargeSource;         // 'schedule' = generated from costs/plan, 'manual' = created by hand
   scheduleKey: string | null;   // identity of a scheduled charge within an inscription (idempotency)
+  clientRequestId: string | null; // idempotency key of the form submission (manual debts)
 }
 
 interface ChargeCreationAttributes
-  extends Optional<ChargeAttributes, 'id' | 'feeId' | 'sellableItemId' | 'month' | 'amountVES' | 'dueDate' | 'active' | 'source' | 'scheduleKey' | 'quantity'> {}
+  extends Optional<ChargeAttributes, 'id' | 'feeId' | 'sellableItemId' | 'month' | 'amountVES' | 'dueDate' | 'active' | 'source' | 'scheduleKey' | 'quantity' | 'clientRequestId'> {}
 
 class Charge extends Model<ChargeAttributes, ChargeCreationAttributes>
   implements ChargeAttributes {
@@ -49,6 +50,7 @@ class Charge extends Model<ChargeAttributes, ChargeCreationAttributes>
   public active!: boolean;
   public source!: ChargeSource;
   public scheduleKey!: string | null;
+  public clientRequestId!: string | null;
 
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -129,6 +131,11 @@ Charge.init(
     scheduleKey: {
       type: DataTypes.STRING(60),
       allowNull: true,
+    },
+    clientRequestId: {
+      type: DataTypes.STRING(64),
+      allowNull: true,
+      unique: true,
     },
   },
   {

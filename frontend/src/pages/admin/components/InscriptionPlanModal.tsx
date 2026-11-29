@@ -21,7 +21,8 @@ const money = (rows: { amount: number; currency: string }[]) => {
 /**
  * Chooses the enrollment plan a student takes (basic enrollment, full package with uniform…) and
  * reconciles their package debts: new items are charged, items the plan no longer includes are
- * retired (never when they already have payments or deliveries).
+ * retired (never when they already have payments or deliveries), and debts whose amount or currency
+ * differ in the new plan are updated — even with payments, which are then spread again over them.
  */
 export default function InscriptionPlanModal({ inscriptionId, studentName, onClose, onDone }: Props) {
   const [info, setInfo] = useState<InscriptionPlanInfo | null>(null);
@@ -66,7 +67,7 @@ export default function InscriptionPlanModal({ inscriptionId, studentName, onClo
     try {
       const res = await setInscriptionPlan(inscriptionId, { enrollmentPlanId: target(selected), retireObsolete: retire });
       const planName = info.plans.find(p => p.id === selected)?.name ?? 'plan';
-      onDone(`Plan «${planName}» asignado · ${res.created ?? 0} deuda(s) nueva(s)${res.retired ? ` · ${res.retired} retirada(s)` : ''}`);
+      onDone(`Plan «${planName}» asignado · ${res.created ?? 0} deuda(s) nueva(s)${res.updated ? ` · ${res.updated} recalculada(s)` : ''}${res.retired ? ` · ${res.retired} retirada(s)` : ''}`);
     } catch (err: any) {
       setError(err?.response?.data?.message || 'No se pudo cambiar el plan');
       setSaving(false);
@@ -117,6 +118,22 @@ export default function InscriptionPlanModal({ inscriptionId, studentName, onClo
               Se cobrará: <b>{change.create.length ? change.create.map(c => c.description).join(', ') : 'nada nuevo'}</b>
               {change.create.length > 0 && <> ({money(change.create)})</>}
             </div>
+            {change.update.length > 0 && (
+              <>
+                <div>
+                  Se recalculan: {change.update.map((u, i) => (
+                    <span key={i} className="block ml-3">
+                      <b>{u.description}</b>: {Number(u.previousAmount).toFixed(2)} {u.previousCurrency} → <b>{Number(u.amount).toFixed(2)} {u.currency}</b>
+                    </span>
+                  ))}
+                </div>
+                {change.update.some(u => u.hasPayments) && (
+                  <div className="text-xs text-amber-700">
+                    Algunas de estas deudas ya tienen pagos: se vuelven a repartir los pagos registrados sobre las deudas con los nuevos montos.
+                  </div>
+                )}
+              </>
+            )}
             {change.retire.length > 0 && (
               <>
                 <div>

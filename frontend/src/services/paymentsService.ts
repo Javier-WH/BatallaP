@@ -245,9 +245,12 @@ export interface InscriptionPlanChange {
   dryRun: boolean;
   create: { description: string | null; amount: number; currency: string }[];
   retire: { description: string | null; amount: number; currency: string }[];
+  /** Debts whose amount/currency change with the new plan (`hasPayments`: their payments get re-spread). */
+  update: { description: string | null; amount: number; currency: string; previousAmount: number; previousCurrency: string; hasPayments: boolean }[];
   keptWithPayments: number;
   created?: number;
   retired?: number;
+  updated?: number;
 }
 
 export async function getInscriptionPlan(inscriptionId: number): Promise<InscriptionPlanInfo> {
@@ -755,6 +758,8 @@ export interface DiscountPayload {
   fromMonth?: string | null;
   toMonth?: string | null;
   note?: string | null;
+  /** One id per form opening: a repeated submission returns the discount already created. */
+  clientRequestId?: string;
 }
 
 export async function createInscriptionDiscount(inscriptionId: number, payload: DiscountPayload): Promise<any> {
@@ -770,6 +775,8 @@ export interface SettleDiscountPayload {
   note?: string | null;
   /** Only compute the amount that would be waived. */
   dryRun?: boolean;
+  /** One id per form opening: a repeated submission returns the discount already created. */
+  clientRequestId?: string;
 }
 
 export interface SettlePreview { dryRun: true; amount: number; currency: string; label: string }
@@ -802,6 +809,8 @@ export interface ChargePayload {
   quantity?: number;
   /** Opt-in: re-flow money already allocated so existing payments cover this debt. */
   redistribute?: boolean;
+  /** One id per form opening: a repeated submission returns the debt already created. */
+  clientRequestId?: string;
 }
 
 export async function createCharge(payload: ChargePayload): Promise<any> {
@@ -809,8 +818,8 @@ export async function createCharge(payload: ChargePayload): Promise<any> {
   return data;
 }
 
-export async function bulkCreateCharges(charges: ChargePayload[], redistribute = false): Promise<{ created: number }> {
-  const { data } = await api.post<{ created: number }>('/ledger/charges/bulk', { charges, redistribute });
+export async function bulkCreateCharges(charges: ChargePayload[], redistribute = false, clientRequestId?: string): Promise<{ created: number }> {
+  const { data } = await api.post<{ created: number }>('/ledger/charges/bulk', { charges, redistribute, clientRequestId });
   return data;
 }
 

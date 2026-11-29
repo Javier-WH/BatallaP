@@ -123,8 +123,11 @@ export default function PaymentCorrectionModal({ txn, mode, studentName, schoolP
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isReshare, txn.inscriptionId, schoolPeriodId]);
 
+  // Synchronous lock: `submitting` only flips on the next render, so a fast double click could fire twice.
+  const lock = useRef(false);
   const submit = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || lock.current) return;
+    lock.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -154,6 +157,7 @@ export default function PaymentCorrectionModal({ txn, mode, studentName, schoolP
       } else {
         setError(data?.message || 'No se pudo completar la corrección');
       }
+      lock.current = false;
       setSubmitting(false);
     }
   };

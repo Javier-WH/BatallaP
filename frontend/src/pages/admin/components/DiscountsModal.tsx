@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Table, Button, Form, Select, InputNumber, Input, Popconfirm, Tag, Divider, Alert, message } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import {
@@ -31,6 +31,13 @@ interface Props {
 const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }) => {
   const [reasons, setReasons] = useState<DiscountReason[]>([]);
   const [saving, setSaving] = useState(false);
+  // Double-click / lag protection. The lock is a ref (set before any await, unlike `saving`, which only
+  // flips after form validation). The id is sent with the request: a repeated id returns the discount
+  // already created; it is renewed after each successful add so the next discount is a new submission.
+  const addLock = useRef(false);
+  const deleting = useRef(new Set<number>());
+  const newRequestId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+  const requestId = useRef(newRequestId());
   const [form] = Form.useForm();
   const kind = Form.useWatch('kind', form);
   const settleTarget = Form.useWatch('settleTarget', form);
@@ -65,6 +72,8 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
   const settleOptions = [{ value: 'enrollment', label: 'Inscripción (matrícula, gastos y mensualidad incluida)' }, ...monthOptions.map(o => ({ value: o.value, label: `Mensualidad de ${o.label}` }))];
 
   const handleAdd = async () => {
+    if (addLock.current) return;
+    addLock.current = true;
     try {
       const values = await form.validateFields();
       setSaving(true);
@@ -72,10 +81,12 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
         const isMonth = values.settleTarget !== 'enrollment';
         await settleInscriptionDiscount(student.inscriptionId, {
           reasonId: values.reasonId, target: isMonth ? 'month' : 'enrollment', month: isMonth ? values.settleTarget : undefined, note: values.note,
+          clientRequestId: requestId.current,
         });
       } else {
-        await createInscriptionDiscount(student.inscriptionId, values);
+        await createInscriptionDiscount(student.inscriptionId, { ...values, clientRequestId: requestId.current });
       }
+      requestId.current = newRequestId();
       message.success('Descuento aplicado');
       form.resetFields();
       form.setFieldsValue({ kind: 'percent', appliesTo: 'todo' });
@@ -83,17 +94,22 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
     } catch (err: any) {
       if (err?.response) message.error(err.response.data?.message || 'Error al aplicar el descuento');
     } finally {
+      addLock.current = false;
       setSaving(false);
     }
   };
 
   const handleDelete = async (id: number) => {
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
     try {
       await deleteInscriptionDiscount(id);
       message.success('Descuento eliminado');
       onChanged();
     } catch (err: any) {
       message.error(err.response?.data?.message || 'Error al eliminar el descuento');
+    } finally {
+      deleting.current.delete(id);
     }
   };
 
