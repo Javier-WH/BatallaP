@@ -331,6 +331,17 @@ Ver [`flows/grade-edit.md`](./flows/grade-edit.md).
 | POST | `/` | Actualizar en batch. |
 | GET | `/:key` | Setting por clave. |
 
+## 📜 Notas certificadas – `/api/certified-grades` (`certifiedGradesRoutes.ts`)
+
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| GET | `/export` | Excel de notas certificadas de un estudiante (`personId`, `template`). Opcional `schoolPeriodId` como **corte cronológico**. |
+| GET | `/export-section` | Un Excel con una hoja por estudiante de la sección (`schoolPeriodId`, `gradeId`, `sectionId`, `template`). El `schoolPeriodId` actúa además como corte cronológico. |
+| GET | `/export-reverso` | Reverso de la certificación (textos legales, firmas). |
+| GET | `/data` | Datos JSON de notas certificadas por `personId` (visor). |
+
+**Corte cronológico**: cuando la exportación lleva un período seleccionado, solo entran las notas **asociadas a períodos hasta ese período** (inclusive) — la comparación es por el par `(startYear, endYear)` del período de cada nota, no por las inscripciones del estudiante. Aplica por igual a notas del sistema (`SubjectFinalGrade` vía la inscripción de su período, incluidas las externas de transferencia/equivalencia que viven en inscripciones de períodos externos) y a las de Notas Históricas (`HistoricalGrade.schoolPeriodId`). Así, exportar el período anterior no muestra las notas en curso del período actual (que no son finales ni promedian), y un estudiante transferido sin inscripción en el período de corte conserva sus notas históricas de años anteriores. Las históricas sin período asociado (legado, `schoolPeriodId` NULL) siempre se incluyen por no poder fecharse.
+
 ## 🩺 Health – `/api/health` (`healthRoutes.ts`)
 
 | Método | Ruta | Descripción |

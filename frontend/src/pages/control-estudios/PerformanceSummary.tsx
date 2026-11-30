@@ -1358,7 +1358,7 @@ const PerformanceSummary: React.FC = () => {
     setCertLoading(true);
     try {
       const response = await api.get('/certified-grades/export', {
-        params: { personId: certPersonId, template: certSelectedTemplate },
+        params: { personId: certPersonId, template: certSelectedTemplate, schoolPeriodId: selectedPeriodId || undefined },
         responseType: 'blob',
       });
       const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -1385,7 +1385,7 @@ const PerformanceSummary: React.FC = () => {
         reader.readAsText(error.response.data);
       } else { message.error('Error al exportar las notas certificadas'); }
     } finally { setCertLoading(false); }
-  }, [certPersonId, certSelectedTemplate]);
+  }, [certPersonId, certSelectedTemplate, selectedPeriodId]);
 
   // Unified export handler: if a section is selected (grade+section), export by section;
   // otherwise if a student is selected, export individual

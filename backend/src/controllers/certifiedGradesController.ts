@@ -168,9 +168,12 @@ function numberToSpanishWords(n: number): string {
 }
 
 export const exportCertifiedGrades = async (req: Request, res: Response) => {
+    // Optional chronological cutoff: when the caller selects a past period,
+    // grades of later periods stay out of the certified record.
   try {
     const personId = parseInt(req.query.personId as string, 10);
     const templateName = req.query.template as string;
+    const upToPeriodId = parseInt(req.query.schoolPeriodId as string, 10) || null;
 
     if (!personId) {
       return res.status(400).json({ message: 'personId es obligatorio' });
@@ -179,7 +182,7 @@ export const exportCertifiedGrades = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'template es obligatorio' });
     }
 
-    const { buffer, fileName } = await generateCertifiedExcel(personId, templateName);
+    const { buffer, fileName } = await generateCertifiedExcel(personId, templateName, { upToPeriodId });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.send(buffer);
@@ -230,7 +233,7 @@ export const exportCertifiedGradesBySection = async (req: Request, res: Response
     // If only one student, send a single-student Excel directly
     if (inscriptions.length === 1) {
       const person = (inscriptions[0] as any).student;
-      const { buffer, fileName } = await generateCertifiedExcel(person.id, templateName);
+      const { buffer, fileName } = await generateCertifiedExcel(person.id, templateName, { upToPeriodId: schoolPeriodId });
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
       res.send(buffer);
@@ -290,7 +293,7 @@ export const exportCertifiedGradesBySection = async (req: Request, res: Response
       const person = (ins as any).student;
       if (!person) continue;
       try {
-        const { workbook: studentWb } = await buildCertifiedWorkbook(person.id, templateName);
+        const { workbook: studentWb } = await buildCertifiedWorkbook(person.id, templateName, { upToPeriodId: schoolPeriodId });
         const srcSheet = studentWb.worksheets[0];
         if (!srcSheet) continue;
 
@@ -387,7 +390,7 @@ export const exportCertifiedGradesBySection = async (req: Request, res: Response
  * student's person record so callers can rename worksheets or combine
  * multiple students into a single workbook.
  */
-async function buildCertifiedWorkbook(personId: number, templateName: string): Promise<{ workbook: ExcelJS.Workbook; person: any }> {
+async function buildCertifiedWorkbook(personId: number, templateName: string, opts: { upToPeriodId?: number | null } = {}): Promise<{ workbook: ExcelJS.Workbook; person: any }> {
     const templatePath = path.join(__dirname, '../../templates', templateName);
     if (!fs.existsSync(templatePath)) {
       throw new Error(`Plantilla no encontrada: ${templateName}`);
@@ -499,7 +502,7 @@ async function buildCertifiedWorkbook(personId: number, templateName: string): P
     }
 
     // 3. Get all inscriptions for this student (across all periods, including MP)
-    const allInscriptions = await Inscription.findAll({
+    let allInscriptions = await Inscription.findAll({
       where: { personId },
       include: [
         { model: SchoolPeriod, as: 'period', attributes: ['id', 'period', 'name', 'startYear', 'endYear', 'status'] },
@@ -507,6 +510,26 @@ async function buildCertifiedWorkbook(personId: number, templateName: string): P
         { model: Section, as: 'section', attributes: ['id', 'name'] },
       ],
     });
+
+    // Chronological cutoff: when the export targets a past period, nothing
+    // from later periods may leak into the record — e.g. exporting last
+    // year's certified grades must not show the current year's in-progress
+    // (non-final) grades nor pollute the average. Periods order by their
+    // (startYear, endYear) tuple; anything after the cutoff is dropped.
+    const upToPeriod = opts.upToPeriodId ? allPeriods.find((p: any) => p.id === opts.upToPeriodId) : null;
+    const isAfterCutoff = (startYear: number | null | undefined, endYear: number | null | undefined): boolean => {
+      if (!upToPeriod) return false;
+      if (startYear == null) return false; // unknown — keep rather than drop data
+      if (startYear !== upToPeriod.startYear) return startYear > upToPeriod.startYear;
+      return (endYear ?? 0) > (upToPeriod.endYear ?? 0);
+    };
+    if (upToPeriod) {
+      allInscriptions = allInscriptions.filter((ins: any) => {
+        const per = ins.period;
+        if (!per) return true;
+        return !isAfterCutoff(per.startYear, per.endYear);
+      });
+    }
 
     const allInsIds = allInscriptions.map(i => i.id);
 
@@ -674,6 +697,12 @@ async function buildCertifiedWorkbook(personId: number, templateName: string): P
     });
 
     for (const hg of historicalGrades) {
+      // Same chronological cutoff: a historical row tied to a later period
+      // (e.g. external grades of a future school year) stays out.
+      if (upToPeriod && hg.schoolPeriodId) {
+        const hgPeriod = allPeriods.find((p: any) => p.id === hg.schoolPeriodId);
+        if (hgPeriod && isAfterCutoff(hgPeriod.startYear, hgPeriod.endYear)) continue;
+      }
       const subj = (hg as any).subject;
       gradesMap.push({
         personId: hg.personId,
@@ -970,11 +999,37 @@ async function buildCertifiedWorkbook(personId: number, templateName: string): P
           ? `${studentInscription.id}__${grp.subjectGroupId}`
           : null;
         const selectedMemberId = groupKey ? latestGroupChoiceByInscription.get(groupKey) : undefined;
-        const memberIds = selectedMemberId != null
-          ? [selectedMemberId, ...grp.memberIds.filter(id => id !== selectedMemberId)]
-          : grp.memberIds;
 
-        for (const memberId of memberIds) {
+        // The member the student is CURRENTLY registered in: the latest term
+        // choice wins; else the most recent group enrollment row. A student who
+        // switched members mid-year (injury, schedule…) holds grades in both,
+        // but the certificate only shows the registered one — never the old one.
+        const groupEnrollments = studentInscription
+          ? (insSubjects as any[]).filter(item => item.inscription?.id === studentInscription.id
+              && item.subject?.subjectGroupId === grp.subjectGroupId)
+          : [];
+        const latestEnrollment = groupEnrollments.length
+          ? groupEnrollments.reduce((a, b) => (Number(a.id) > Number(b.id) ? a : b))
+          : null;
+        const displayMemberId = selectedMemberId ?? latestEnrollment?.subject?.id ?? null;
+        const displayMemberName = displayMemberId != null
+          ? (displayMemberId === latestEnrollment?.subject?.id
+              ? latestEnrollment.subject?.name
+              : (groupEnrollments.find(e => e.subject?.id === displayMemberId)?.subject?.name ?? null))
+          : null;
+
+        // The subject row is part of the printed plan of study: like regular
+        // subjects, the name shows even when there is no grade yet (e.g. the
+        // in-progress year at the start of the period).
+        setter(groupNameCells[y - 1], toTitleCaseES(displayMemberName || grp.name));
+
+        // Grade lookup: when the registered member is known, ONLY that member
+        // is considered — falling through to the others would resurrect the
+        // old subject after a switch. Without any registration context (e.g.
+        // purely historical rows), every member is a candidate.
+        const candidateIds = displayMemberId != null ? [displayMemberId] : grp.memberIds;
+
+        for (const memberId of candidateIds) {
           const lookupKey = `${yearGrade.id}__${memberId}`;
           const g = gradeLookup.get(lookupKey);
           if (g && g.finalScore != null) {
@@ -1002,7 +1057,8 @@ async function buildCertifiedWorkbook(personId: number, templateName: string): P
               const calculatedGroupScore = GradeCalculationService.calculateFinalScore(lapsos, null);
               if (calculatedGroupScore != null) groupFinalScore = calculatedGroupScore;
             }
-            setter(groupNameCells[y - 1], toTitleCaseES(g.subjectName || grp.name));
+            // The name already written above stands — it reflects the registered
+            // member, while g.subjectName could be the pre-switch one.
             setter(groupNumCells[y - 1], isPendingRevision(g)
               ? 'PENDIENTE'
               : numericToLetter(roundGradeMin1(groupFinalScore), letterGradesConfig).toUpperCase());
@@ -1251,8 +1307,8 @@ async function buildCertifiedWorkbook(personId: number, templateName: string): P
 /**
  * Generate a certified grades Excel buffer for a single student.
  */
-async function generateCertifiedExcel(personId: number, templateName: string): Promise<{ buffer: Buffer; fileName: string }> {
-    const { workbook, person } = await buildCertifiedWorkbook(personId, templateName);
+async function generateCertifiedExcel(personId: number, templateName: string, opts: { upToPeriodId?: number | null } = {}): Promise<{ buffer: Buffer; fileName: string }> {
+    const { workbook, person } = await buildCertifiedWorkbook(personId, templateName, opts);
     const buffer = await workbook.xlsx.writeBuffer();
     const fileName = `notas-certificadas-${person.lastName}-${person.firstName}.xlsx`.replace(/\s+/g, '_');
     return { buffer: Buffer.from(buffer), fileName };
