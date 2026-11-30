@@ -15,7 +15,8 @@
 | Controller | Dominio | Notas |
 |------------|---------|-------|
 | `authController` | Login/logout/me/register | Crea `req.session.user`. |
-| `userController` | CRUD de usuarios/personas | Validación de permisos según rol editor. Transacción para cambio de representante. |
+| `userController` | CRUD de usuarios/personas | Validación de permisos según rol editor. Transacción para cambio de representante. Acepta datos laborales (`staffType`/`position`/`workSchedule`). |
+| `payrollExportController` | Nómina del personal en Excel | `GET /api/users/payroll-export` (antes de `/:id`). Solo Master/Admin. Agrupa por `staffType` (quien no lo tenga no aparece); horas docentes vía `teacherWorkloadService`, el resto vía `workSchedule` condensado. |
 | `academicController` | Estructura académica | CRUD de períodos, grados, secciones, materias, groups, specializations + wiring via `structure/*`. Archivo grande. |
 | `inscriptionController` | Inscripciones + matrículas | Contiene: createInscription, getInscriptions, register, quickRegister, getMatriculations, enrollMatriculatedStudent. ~47 KB. |
 | `bulkEnrollmentController` | Carga masiva Excel | Delega en `bulkEnrollmentService`. |

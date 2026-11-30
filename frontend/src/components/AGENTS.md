@@ -26,6 +26,7 @@ Componentes muy reutilizados entre módulos.
 | `StudentPlantelesModal.tsx` | Gestión de planteles asociados al estudiante. |
 | `SearchGuardianModal.tsx` | Buscar/crear representante por documento. Usa `/api/guardians/search` y devuelve un `GuardianProfile.id`. |
 | `StudentAcademicRecord.tsx` | Expediente académico completo. Reutilizado en `StudentDetail`, `MyDossier`, `MyStudents`. ~33 KB. |
+| `WorkScheduleGrid.tsx` | Editor de horario laboral por día (7 filas entrada/salida) con botones-indicadores Mañana/Mixto/Tarde: clic llena lun–vie con el turno (horas de Settings); el indicador se deriva del contenido real. Fines de semana solo manuales; días vacíos = libres. Valor: array `{day,start,end}` o null. Usado en `RegisterStaff` y `EditUser`. |
 
 ### `components/pdf/`
 

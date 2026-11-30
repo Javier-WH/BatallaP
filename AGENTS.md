@@ -35,6 +35,8 @@ npm run db:sync
 
 Detalles, variables de entorno y comandos completos: [`docs/development-setup.md`](./docs/development-setup.md).
 
+⚠️ **Verificación TypeScript del frontend**: `npx tsc --noEmit` en `frontend/` **no verifica nada** — el `tsconfig.json` raíz es estilo solución (`"files": []` + project references) y siempre sale limpio. El comando correcto es `npx tsc -p tsconfig.app.json --noEmit` (o `npx tsc -b`). En el backend sí basta `npx tsc --noEmit`.
+
 ---
 
 ## 🗺️ Mapa del repositorio

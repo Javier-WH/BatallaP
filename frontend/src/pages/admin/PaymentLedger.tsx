@@ -1518,7 +1518,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
     const timer = setTimeout(() => {
       previewSharedPayment({
         inscriptionIds: sharedIds, amount: Number(form.amount), currency: form.currency,
-        paymentDate: form.paymentDate || undefined, scope: form.scope === 'auto' ? undefined : form.scope,
+        paymentDate: form.paymentDate || undefined, scope: form.scope === 'auto' || form.scope === 'collaboration' ? undefined : form.scope,
         schoolPeriodId,
       })
         .then(r => { if (alive) { setPortions(r.portions); setPreviewError(null); } })

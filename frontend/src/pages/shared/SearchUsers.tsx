@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Input, Table, Card, Button, Space, Tag, message, Segmented, Typography, Tooltip } from 'antd';
-import { SearchOutlined, EditOutlined } from '@ant-design/icons';
+import { SearchOutlined, EditOutlined, FileExcelOutlined } from '@ant-design/icons';
 import api from '@/services/api';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
@@ -36,6 +36,7 @@ const ROLE_FILTERS = [
 
 const SearchUsers: React.FC<{ initialRoleFilter?: string }> = ({ initialRoleFilter = 'Todos' }) => {
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [data, setData] = useState<User[]>([]);
   const [searchValue, setSearchValue] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>(initialRoleFilter);
@@ -74,6 +75,26 @@ const SearchUsers: React.FC<{ initialRoleFilter?: string }> = ({ initialRoleFilt
   useEffect(() => {
     fetchUsers();
   }, [fetchUsers]);
+
+  const handlePayrollExport = useCallback(async () => {
+    setExporting(true);
+    try {
+      const response = await api.get('/users/payroll-export', { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'nomina-personal.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error(error);
+      message.error('Error al exportar la nómina del personal');
+    } finally {
+      setExporting(false);
+    }
+  }, []);
 
   const canEditTarget = useCallback((roles: Role[] = []) => {
     const roleNames = roles.map(role => role.name);
@@ -238,9 +259,18 @@ const SearchUsers: React.FC<{ initialRoleFilter?: string }> = ({ initialRoleFilt
               <Title level={4} style={{ margin: 0 }}>Buscar y editar usuarios</Title>
               <Text type="secondary">Control centralizado de perfiles</Text>
             </div>
-            {isMaster && (
-              <Tag color="purple" style={{ margin: 0 }}>Modo Master</Tag>
-            )}
+            <Space>
+              {(isMaster || isAdminUser) && (
+                <Tooltip title="Descarga el Excel con la nómina del personal: cargos, horarios, horas semanales y fecha de ingreso">
+                  <Button icon={<FileExcelOutlined />} onClick={handlePayrollExport} loading={exporting}>
+                    Exportar nómina
+                  </Button>
+                </Tooltip>
+              )}
+              {isMaster && (
+                <Tag color="purple" style={{ margin: 0 }}>Modo Master</Tag>
+              )}
+            </Space>
           </div>
         }
       >

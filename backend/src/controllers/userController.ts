@@ -6,6 +6,7 @@ import { fieldExpr, quoteQualified } from '@/services/studentSortService';
 import bcrypt from 'bcrypt';
 import { parsePagination, buildPaginatedResponse } from '@/services/paginationService';
 import { renumberSectionsForPerson } from '@/services/rosterNumberService';
+import { validateWorkSchedule, WorkScheduleError } from '@/services/staffScheduleService';
 
 // Canonical role name sets used by the activeOnly filter.
 const EXEMPT_ROLES = ['Master', 'Administrador', 'Control de Estudios', 'Profesor', 'Representante'];
@@ -370,6 +371,8 @@ export const updateUser = async (req: Request, res: Response) => {
     const {
       // Person
       firstName, lastName, documentType, document, gender, birthdate, hireDate,
+      // Employment data (payroll) — optional
+      staffType, position, workSchedule,
       // User
       username, password,
       // Contact
@@ -399,8 +402,31 @@ export const updateUser = async (req: Request, res: Response) => {
     const currentRoles = (person as any).roles || [];
     const targetHasRestrictedRoles = currentRoles.some((r: any) => ['Master', 'Administrador', 'Director'].includes(r.name));
 
+    const STAFF_TYPES = ['docente', 'administrativo', 'obrero', 'otro'];
+    if (staffType != null && staffType !== '' && !STAFF_TYPES.includes(staffType)) {
+      return res.status(400).json({ message: `Tipo de personal inválido: ${staffType}` });
+    }
+    let normalizedSchedule: ReturnType<typeof validateWorkSchedule> | undefined;
+    if (workSchedule !== undefined) {
+      try {
+        normalizedSchedule = validateWorkSchedule(workSchedule);
+      } catch (e) {
+        if (e instanceof WorkScheduleError) {
+          return res.status(400).json({ message: e.message });
+        }
+        throw e;
+      }
+    }
+
     // Update Person Data (Allowed for all admins)
-    await person.update({ firstName, lastName, documentType, document, gender, birthdate, hireDate: hireDate || null });
+    const personUpdates: Record<string, unknown> = {
+      firstName, lastName, documentType, document, gender, birthdate,
+      hireDate: hireDate || null,
+      staffType: staffType || null,
+      position: position || null,
+    };
+    if (normalizedSchedule !== undefined) personUpdates.workSchedule = normalizedSchedule;
+    await person.update(personUpdates);
     // Identity fields can shift the canonical order — renumber their sections.
     await renumberSectionsForPerson(Number(id));
 

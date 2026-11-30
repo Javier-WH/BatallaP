@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Op } from 'sequelize';
 import sequelize from '@/config/database';
 import { User, Person, Role, PersonRole, Contact } from '@/models/index'; // Import from index to ensure associations
+import { validateWorkSchedule, WorkScheduleError } from '@/services/staffScheduleService';
 
 export const login = async (req: Request, res: Response): Promise<void> => {
   // Prevent browser from caching the login response (Opera/Chrome cache POST 401s)
@@ -111,8 +112,36 @@ export const register = async (req: Request, res: Response) => {
       phone2,
       email,
       address,
-      whatsapp
+      whatsapp,
+      // Employment data (payroll) — all optional
+      hireDate,
+      staffType,
+      position,
+      workSchedule
     } = req.body;
+
+    // A system account is optional for staff that never logs in (workers,
+    // janitors…): no username means no User row. Half-filled credentials are rejected.
+    if ((username && !password) || (!username && password)) {
+      res.status(400).json({ message: 'Usuario y contraseña deben enviarse juntos, o ninguno' });
+      return;
+    }
+
+    const STAFF_TYPES = ['docente', 'administrativo', 'obrero', 'otro'];
+    if (staffType != null && staffType !== '' && !STAFF_TYPES.includes(staffType)) {
+      res.status(400).json({ message: `Tipo de personal inválido: ${staffType}` });
+      return;
+    }
+    let normalizedSchedule = null;
+    try {
+      normalizedSchedule = validateWorkSchedule(workSchedule);
+    } catch (e) {
+      if (e instanceof WorkScheduleError) {
+        res.status(400).json({ message: e.message });
+        return;
+      }
+      throw e;
+    }
 
     const rolesToAssign: string[] = roles || (roleName ? [roleName] : []);
 
@@ -140,13 +169,16 @@ export const register = async (req: Request, res: Response) => {
     }
 
     const t = await sequelize.transaction();
-    let user: User;
+    let user: User | null = null;
     let person: Person;
     try {
-      // 1. Create User
-      user = await User.create({ username, password }, { transaction: t });
+      // 1. Create User only when credentials were provided — payroll-only staff
+      // (workers, janitors…) get a Person record without a system account.
+      if (username) {
+        user = await User.create({ username, password }, { transaction: t });
+      }
 
-      // 2. Create Person linked to User
+      // 2. Create Person, linked to the User when there is one
       person = await Person.create({
         firstName,
         lastName,
@@ -154,7 +186,11 @@ export const register = async (req: Request, res: Response) => {
         document,
         gender,
         birthdate,
-        userId: user.id
+        hireDate: hireDate || null,
+        staffType: staffType || null,
+        position: position || null,
+        workSchedule: normalizedSchedule,
+        userId: user ? user.id : null
       }, { transaction: t });
 
       // 3. Create Contact linked to Person
@@ -185,7 +221,7 @@ export const register = async (req: Request, res: Response) => {
       throw innerError;
     }
 
-    res.status(201).json({ message: 'User registered successfully', user, person });
+    res.status(201).json({ message: 'User registered successfully', user: user ?? undefined, person });
   } catch (error) {
     console.error('[register] Error:', error);
     res.status(400).json({ error: error });

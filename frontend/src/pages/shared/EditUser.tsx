@@ -83,6 +83,9 @@ interface EditUserFormValues {
   gradeId?: number;
   sectionId?: number;
   representativeId?: number;
+  staffType?: string;
+  position?: string;
+  workSchedule?: WorkDay[] | null;
 }
 
 interface GuardianProfile {
@@ -103,6 +106,8 @@ interface GuardianRelation {
 }
 
 import SearchGuardianModal from '@/components/shared/SearchGuardianModal';
+import WorkScheduleGrid from '@/components/shared/WorkScheduleGrid';
+import type { WorkDay } from '@/components/shared/WorkScheduleGrid';
 
 const { Option } = Select;
 
@@ -200,7 +205,10 @@ const EditUser: React.FC = () => {
           email: data.contact?.email,
           roles: userRoles,
           gradeId: data.inscription?.gradeId,
-          sectionId: data.inscription?.sectionId
+          sectionId: data.inscription?.sectionId,
+          staffType: data.staffType ?? undefined,
+          position: data.position ?? undefined,
+          workSchedule: data.workSchedule ?? null
         });
       } catch (error) {
         console.error(error);
@@ -279,7 +287,10 @@ const EditUser: React.FC = () => {
 
 
   const targetHasRestrictedRoles = targetUserRoles.includes('Master') || targetUserRoles.includes('Administrador') || targetUserRoles.includes('Director');
-  const isTargetStaff = targetUserRoles.some(r => ['Master', 'Administrador', 'Director', 'Control de Estudios', 'Profesor'].includes(r));
+  // Payroll data matters for staff — including payroll-only workers who hold no
+  // system role at all. Hidden only for pure students/representatives.
+  const showEmploymentData = targetUserRoles.length === 0
+    || targetUserRoles.some(r => !['Alumno', 'Representante'].includes(r));
 
   if (loading) return <div style={{ display: 'flex', justifyContent: 'center', padding: 50 }}><Spin size="large" /></div>;
 
@@ -400,10 +411,35 @@ const EditUser: React.FC = () => {
               <DatePicker style={{ width: '100%' }} format="YYYY-MM-DD" />
             </Form.Item>
 
-            {isTargetStaff && (
+            {showEmploymentData && (
               <Form.Item name="hireDate" label="Fecha de Inicio (laboral)">
                 <DatePicker style={{ width: '100%' }} format="YYYY-MM-DD" placeholder="Cuándo empezó a trabajar" />
               </Form.Item>
+            )}
+
+            {showEmploymentData && (
+              <div style={{ gridColumn: 'span 2', marginTop: 8 }}>
+                <h4 style={{ margin: 0, marginBottom: 4, color: '#666' }}>Datos Laborales (Nómina)</h4>
+                <div style={{ color: '#8c8c8c', fontSize: 12, marginBottom: 12 }}>
+                  Opcionales, pero necesarios para la nómina del personal: lo que falte queda en blanco en el Excel. Sin tipo de personal la persona no aparece en la nómina.
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                  <Form.Item name="staffType" label="Tipo de personal">
+                    <Select allowClear placeholder="Seleccione">
+                      <Option value="administrativo">Administrativo</Option>
+                      <Option value="docente">Docente</Option>
+                      <Option value="obrero">Obrero / Ambientalista</Option>
+                      <Option value="otro">Otro</Option>
+                    </Select>
+                  </Form.Item>
+                  <Form.Item name="position" label="Cargo">
+                    <Input placeholder="Ej. Vigilante, Secretaria" />
+                  </Form.Item>
+                </div>
+                <Form.Item name="workSchedule" label="Horario semanal" style={{ marginBottom: 0 }}>
+                  <WorkScheduleGrid />
+                </Form.Item>
+              </div>
             )}
 
             <div style={{ gridColumn: 'span 2', marginTop: 16 }}>

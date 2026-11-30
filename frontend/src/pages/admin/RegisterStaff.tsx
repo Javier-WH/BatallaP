@@ -16,22 +16,27 @@ import {
 } from 'antd';
 import { UserOutlined, AuditOutlined } from '@ant-design/icons';
 import api from '@/services/api';
+import WorkScheduleGrid from '@/components/shared/WorkScheduleGrid';
+import type { WorkDay } from '@/components/shared/WorkScheduleGrid';
 import type { AxiosError } from 'axios';
 import type { Dayjs } from 'dayjs';
 
 interface StaffFormValues {
-  username: string;
-  password: string;
+  username?: string;
+  password?: string;
   firstName: string;
   lastName: string;
   documentType: string;
   document: string;
   gender: string;
   birthdate: Dayjs;
+  hireDate?: Dayjs | null;
   address: string;
   phone1: string;
   phone2?: string;
   email?: string;
+  staffType?: string;
+  position?: string;
 }
 
 const { Option } = Select;
@@ -79,12 +84,23 @@ const ROLE_OPTIONS = [
 const RegisterStaff: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
+  const [workSchedule, setWorkSchedule] = useState<WorkDay[] | null>(null);
   const [form] = Form.useForm();
 
   const onFinish = async (values: StaffFormValues) => {
-    if (selectedRoles.length === 0) {
-      message.warning('Debe seleccionar al menos un rol');
-      return;
+    // A system account is optional: payroll-only staff (workers, janitors…)
+    // never logs in. With credentials, at least one role is required — an
+    // account without roles cannot do anything.
+    const wantsAccount = !!(values.username || values.password);
+    if (wantsAccount) {
+      if (!values.username || !values.password) {
+        message.warning('Para crear la cuenta de acceso indique usuario y contraseña, o deje ambos vacíos');
+        return;
+      }
+      if (selectedRoles.length === 0) {
+        message.warning('Debe seleccionar al menos un rol para la cuenta de acceso');
+        return;
+      }
     }
 
     setLoading(true);
@@ -93,15 +109,21 @@ const RegisterStaff: React.FC = () => {
         ...values,
         whatsapp: values.phone1,
         birthdate: values.birthdate.format('YYYY-MM-DD'),
-        roles: selectedRoles // Send array of roles
+        hireDate: values.hireDate ? values.hireDate.format('YYYY-MM-DD') : undefined,
+        workSchedule: workSchedule || undefined,
+        roles: wantsAccount ? selectedRoles : []
       };
 
       await api.post('/auth/register', payload);
 
-      const rolesText = selectedRoles.join(' y ');
-      message.success(`${rolesText} inscrito exitosamente`);
+      if (wantsAccount) {
+        message.success(`${selectedRoles.join(' y ')} inscrito exitosamente`);
+      } else {
+        message.success('Personal inscrito exitosamente (sin cuenta de acceso)');
+      }
       form.resetFields();
-      setSelectedRoles([]); // Reset to empty
+      setSelectedRoles([]);
+      setWorkSchedule(null);
     } catch (error: unknown) {
       console.error(error);
       const axiosError = error as AxiosError<{ message?: string }>;
@@ -120,7 +142,7 @@ const RegisterStaff: React.FC = () => {
   };
 
   const getRoleLabel = () => {
-    if (selectedRoles.length === 0) return 'Sin rol seleccionado';
+    if (selectedRoles.length === 0) return 'Personal';
     return selectedRoles.join(' y ');
   };
 
@@ -176,8 +198,8 @@ const RegisterStaff: React.FC = () => {
               })}
             </Row>
             {selectedRoles.length === 0 && (
-              <div style={{ marginTop: 12, color: '#ff4d4f', fontSize: 12 }}>
-                ⚠️ Seleccione al menos un rol para continuar.
+              <div style={{ marginTop: 12, color: '#8c8c8c', fontSize: 12 }}>
+                Sin roles: la persona queda registrada solo como personal de nómina, sin acceso al sistema.
               </div>
             )}
           </div>
@@ -189,14 +211,21 @@ const RegisterStaff: React.FC = () => {
               <h4 style={SUBTITLE_STYLE}>Credenciales de Acceso</h4>
               <Row gutter={16}>
                 <Col span={12}>
-                  <Form.Item name="username" label="Usuario" rules={[{ required: true }]}>
+                  <Form.Item name="username" label="Usuario (opcional)">
                     <Input placeholder="Ej. jperez" />
                   </Form.Item>
                 </Col>
                 <Col span={12}>
-                  <Form.Item name="password" label="Contraseña" rules={[{ required: true }]}>
+                  <Form.Item name="password" label="Contraseña (opcional)">
                     <Input.Password />
                   </Form.Item>
+                </Col>
+              </Row>
+              <Row>
+                <Col span={24}>
+                  <div style={{ color: '#8c8c8c', fontSize: 12, marginTop: -12, marginBottom: 8 }}>
+                    Deje ambos vacíos si la persona no necesita entrar al sistema (obreros, vigilancia, cocina…). Podrá crearle la cuenta después desde Editar Usuario.
+                  </div>
                 </Col>
               </Row>
             </div>
@@ -279,6 +308,39 @@ const RegisterStaff: React.FC = () => {
             </div>
           </div>
 
+          <div style={SECTION_STYLE}>
+            <h3 style={SECTION_TITLE_STYLE}>Datos Laborales (Nómina)</h3>
+            <p style={{ color: '#595959', marginBottom: 16, fontSize: 13 }}>
+              Opcionales, pero necesarios para la nómina del personal: lo que falte quedará en blanco en el Excel.
+              Quien no tenga tipo de personal no aparece en la nómina.
+            </p>
+            <Row gutter={16}>
+              <Col span={8}>
+                <Form.Item name="staffType" label="Tipo de personal">
+                  <Select allowClear placeholder="Seleccione">
+                    <Option value="administrativo">Administrativo</Option>
+                    <Option value="docente">Docente</Option>
+                    <Option value="obrero">Obrero / Ambientalista</Option>
+                    <Option value="otro">Otro</Option>
+                  </Select>
+                </Form.Item>
+              </Col>
+              <Col span={8}>
+                <Form.Item name="position" label="Cargo">
+                  <Input placeholder="Ej. Vigilante, Secretaria" />
+                </Form.Item>
+              </Col>
+              <Col span={8}>
+                <Form.Item name="hireDate" label="Fecha de ingreso">
+                  <DatePicker style={{ width: '100%' }} format="YYYY-MM-DD" />
+                </Form.Item>
+              </Col>
+            </Row>
+            <Form.Item label="Horario semanal" style={{ marginBottom: 0 }}>
+              <WorkScheduleGrid value={workSchedule} onChange={setWorkSchedule} />
+            </Form.Item>
+          </div>
+
           <div
             style={{
               marginBottom: 24,
@@ -312,7 +374,6 @@ const RegisterStaff: React.FC = () => {
               htmlType="submit"
               loading={loading}
               block
-              disabled={selectedRoles.length === 0}
             >
               Registrar {getRoleLabel()}
             </Button>

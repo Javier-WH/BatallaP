@@ -16,7 +16,7 @@
 | Modelo | Descripción |
 |--------|-------------|
 | `User` | Credenciales de acceso (username + password hash). 1:1 con `Person`. Puede no existir si la persona no entra al sistema (ej. estudiante sin cuenta). |
-| `Person` | Datos personales: nombre, apellidos, documento, fecha de nacimiento, género, etc. |
+| `Person` | Datos personales: nombre, apellidos, documento, fecha de nacimiento, género, etc. Datos laborales de nómina (todos opcionales): `hireDate` (fecha de ingreso), `staffType` (`docente`/`administrativo`/`obrero`/`otro` — clasificación laboral independiente de los roles de acceso; NULL = no aparece en la nómina), `position` (cargo en texto libre) y `workSchedule` (JSON de días laborales `{day, morningStart?, morningEnd?, afternoonStart?, afternoonEnd?}` — hasta dos rangos por día, mañana y tarde, así el receso de almuerzo queda en el medio; los días ausentes son libres; el turno se deriva de qué columnas tienen horas, no se guarda). |
 | `Contact` | Contacto de la persona (teléfono, email). 1:1 con `Person`. |
 | `PersonResidence` | Residencia (estado, municipio, parroquia, dirección). 1:1 con `Person`. |
 | `Role` | Rol del sistema (`Master`, `Administrador`, `Control de Estudios`, `Profesor`, `Representante`, `Alumno`). |

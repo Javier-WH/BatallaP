@@ -12,15 +12,16 @@ Los namespaces están registrados en [`backend/src/app.ts`](../backend/src/app.t
 | POST | `/login` | `authController.login` | Iniciar sesión con `username` + `password`. Crea sesión. |
 | POST | `/logout` | `authController.logout` | Destruye la sesión actual. |
 | GET | `/me` | `authController.me` | Devuelve usuario autenticado + roles. |
-| POST | `/register` | `authController.register` | Registrar usuario con roles. Requiere sesión `Master` o `Administrador`; los roles privilegiados (`Master`, `Administrador`, `Director`) solo los asigna `Master`. Sin sesión solo funciona si la tabla `users` está vacía (bootstrap). Rechaza nombres de rol fuera del conjunto canónico. |
+| POST | `/register` | `authController.register` | Registrar usuario con roles. Requiere sesión `Master` o `Administrador`; los roles privilegiados (`Master`, `Administrador`, `Director`) solo los asigna `Master`. Sin sesión solo funciona si la tabla `users` está vacía (bootstrap). Rechaza nombres de rol fuera del conjunto canónico. **La cuenta es opcional**: sin `username`/`password` crea solo la ficha de `Person` (personal de nómina que no entra al sistema — obreros, vigilancia…); usuario y contraseña deben venir juntos o ninguno. Acepta datos laborales opcionales: `hireDate`, `staffType` (`docente`/`administrativo`/`obrero`/`otro`), `position` (texto libre) y `workSchedule` (JSON por día con rangos de mañana y/o tarde, validado — días únicos, HH:MM, salida posterior a entrada, la mañana termina antes de que empiece la tarde). |
 
 ## 👥 Usuarios – `/api/users` (`userRoutes.ts`)
 
 | Método | Ruta | Descripción |
 |--------|------|-------------|
 | GET | `/` | Buscar usuarios (query params: `q`, `role`, ...). |
+| GET | `/payroll-export` | **Nómina del personal en Excel** (Master/Admin). Incluye exactamente quien tenga `staffType` definido, en una hoja agrupada por tipo (Administrativo → Docente → Obrero/Ambientalista → Otro), numeración reiniciada por grupo y total general al final. Columna de horario: docentes dicen «Según horario»; el resto solo muestra la etiqueta del turno derivada (`Mañana`/`Tarde`/`Mixto`), sin horas de reloj. Horas semanales: solo docentes, desde el horario generado (`teacherWorkloadService`); en blanco para todo el demás personal. Celdas en blanco donde falte el dato. |
 | GET | `/:id` | Obtener detalles completos de un usuario/persona. |
-| PUT | `/:id` | Actualizar datos personales, contacto, residencia, roles, representante. |
+| PUT | `/:id` | Actualizar datos personales, contacto, residencia, roles, representante y datos laborales (`staffType`, `position`, `workSchedule` — este último validado; solo se modifica si viene en el body). |
 | DELETE | `/:id/account` | Eliminar la cuenta de usuario (no la persona). |
 
 ### Escuela previa del estudiante – `/api/users/:personId/student-previous-schools` (`studentPreviousSchoolRoutes.ts`)
