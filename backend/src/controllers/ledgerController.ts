@@ -344,7 +344,7 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
 
       // Discounts are rules evaluated here: totalCharged is NET, gross and discount are exposed too
       const rules: DiscountRule[] = (discountsByInscription[insc.id] || []).map((d: any) => ({
-        id: d.id, kind: d.kind, value: Number(d.value), appliesTo: d.appliesTo,
+        id: d.id, kind: d.kind, value: Number(d.value), appliesTo: d.appliesTo, currency: d.currency,
         fromMonth: d.fromMonth, toMonth: d.toMonth, active: d.active,
       }));
       const { charges: discountedCharges } = applyDiscountsToCharges(
@@ -569,6 +569,7 @@ export const getLedgerBySection = async (req: Request, res: Response) => {
           kind: d.kind,
           value: Number(d.value),
           appliesTo: d.appliesTo,
+          currency: d.currency ?? null,
           fromMonth: d.fromMonth,
           toMonth: d.toMonth,
           note: d.note,
@@ -758,6 +759,7 @@ const discountView = (d: any) => ({
   kind: d.kind,
   value: Number(d.value),
   appliesTo: d.appliesTo,
+  currency: d.currency ?? null,
   fromMonth: d.fromMonth,
   toMonth: d.toMonth,
   note: d.note,
@@ -769,7 +771,7 @@ const discountView = (d: any) => ({
 const validateDiscount = async (
   data: { reasonId: any; kind: any; value: any; appliesTo: any; fromMonth?: any; toMonth?: any },
   period: SchoolPeriod | null,
-  options: { skipReason?: boolean } = {}
+  options: { skipReason?: boolean; allowCell?: boolean } = {}
 ): Promise<string | null> => {
   const months = getBillingMonths(period ?? {}) as string[];
   const value = Number(data.value);
@@ -777,6 +779,8 @@ const validateDiscount = async (
   if (!Number.isFinite(value) || value <= 0) return 'El valor del descuento debe ser mayor a 0';
   if (data.kind === 'percent' && value > 100) return 'El porcentaje no puede superar 100';
   if (!DISCOUNT_SCOPES.includes(data.appliesTo)) return 'El descuento solo aplica a mensualidad, matrícula o todo';
+  if (data.appliesTo === 'casilla' && !options.allowCell) return 'Ese alcance solo se crea con "Completar saldo pendiente"';
+  if (data.appliesTo === 'casilla' && data.kind !== 'fixed') return 'El alcance de toda la casilla solo admite un monto fijo';
   if (data.fromMonth && !months.includes(data.fromMonth)) return 'El mes inicial no pertenece al calendario de cobro';
   if (data.toMonth && !months.includes(data.toMonth)) return 'El mes final no pertenece al calendario de cobro';
   if (data.fromMonth && data.toMonth && months.indexOf(data.fromMonth) > months.indexOf(data.toMonth)) {
@@ -857,15 +861,20 @@ export const createInscriptionDiscount = async (req: Request, res: Response) => 
 
 /**
  * POST /ledger/inscriptions/:id/discounts/settle
- * Body: { reasonId, target: 'enrollment' | 'month', month?, note?, dryRun? }
+ * Body: { reasonId, target: 'enrollment' | 'cell' | 'month', month?, note?, dryRun? }
  *
  * Extraordinary case: treat one thing as paid by waiving exactly what is still owed on it.
  * It is stored as an ordinary FIXED discount whose value is the pending amount at this moment
  * (a snapshot — it does not follow later fee changes), so it shows in the discounts list, can be
  * deleted to bring the debt back, and counts in the discounts summary. Money already paid is untouched.
  *  - 'month': the month's mensualidad (fixed rule limited to that month).
- *  - 'enrollment': the whole enrollment package (pooled fixed "Solo inscripción" rule).
- * `dryRun` only returns the amount that would be waived.
+ *  - 'enrollment': the enrollment PACKAGE only (pooled fixed "Solo inscripción" rule). Unchanged.
+ *  - 'cell': the WHOLE enrollment cell as the ledger draws it — the package plus any month-less extra
+ *    debt added by hand (uniform and other items). Pooled fixed 'casilla' rules, ONE PER CURRENCY
+ *    because the cell can mix them (EUR plan + USD uniform). 'otro' (extraordinary) and collaboration
+ *    debts live elsewhere and are never included.
+ * `dryRun` only returns what would be waived (`amounts`: one entry per currency; `amount`/`currency`
+ * mirror the first one).
  */
 export const settleInscriptionDiscount = async (req: Request, res: Response) => {
   try {
@@ -879,49 +888,67 @@ export const settleInscriptionDiscount = async (req: Request, res: Response) => 
       const existing = await InscriptionDiscount.findOne({ where: { clientRequestId: key } });
       if (existing) return res.status(200).json(discountView(existing));
     }
-    if (target !== 'enrollment' && target !== 'month') return res.status(400).json({ message: 'Indique qué completar: la inscripción o un mes' });
+    if (target !== 'enrollment' && target !== 'cell' && target !== 'month') return res.status(400).json({ message: 'Indique qué completar: la inscripción o un mes' });
     if (target === 'month' && !month) return res.status(400).json({ message: 'Indique el mes a completar' });
 
-    const rule = target === 'month'
+    const isMonth = target === 'month';
+    const isCell = target === 'cell';
+    const rule = isMonth
       ? { appliesTo: 'mensualidad' as const, fromMonth: String(month), toMonth: String(month) }
-      : { appliesTo: 'matricula' as const, fromMonth: null, toMonth: null };
+      : { appliesTo: (isCell ? 'casilla' : 'matricula') as 'casilla' | 'matricula', fromMonth: null, toMonth: null };
     // A preview only needs the amount, so it does not require a reason yet.
-    const error = await validateDiscount({ reasonId, kind: 'fixed', value: 1, ...rule }, period, { skipReason: dryRun === true });
+    const error = await validateDiscount({ reasonId, kind: 'fixed', value: 1, ...rule }, period, { skipReason: dryRun === true, allowCell: true });
     if (error) return res.status(400).json({ message: error });
 
-    const label = target === 'month' ? `el mes ${month}` : 'la inscripción';
+    const label = isMonth ? `el mes ${month}` : isCell ? 'la inscripción completa' : 'la inscripción';
     const inPeriod = (await pendingByCharge(inscription.id)).filter(p => p.charge.schoolPeriodId === inscription.schoolPeriodId);
-    const scope = inPeriod.filter(p => (target === 'month'
-      ? p.charge.type === 'mensualidad' && p.charge.month === month
-      : !p.charge.month && ['matricula', 'gastos_administrativos', 'mensualidad'].includes(p.charge.type)));
+    const scope = inPeriod.filter(p => {
+      if (isMonth) return p.charge.type === 'mensualidad' && p.charge.month === month;
+      // The cell = every month-less debt except extraordinary ('otro') and collaboration ones.
+      if (isCell) return !p.charge.month && p.charge.type !== 'otro' && p.charge.type !== COLLABORATION_TYPE;
+      return !p.charge.month && ['matricula', 'gastos_administrativos', 'mensualidad'].includes(p.charge.type);
+    });
     const pending = scope.filter(p => p.remaining > 0.005);
-    if (pending.length === 0) return res.status(400).json({ message: `Ya ${target === 'month' ? 'el mes' : 'la inscripción'} no tiene saldo pendiente` });
+    if (pending.length === 0) return res.status(400).json({ message: `Ya ${isMonth ? 'el mes' : 'la inscripción'} no tiene saldo pendiente` });
 
-    const currencies = [...new Set(pending.map(p => p.charge.currency))];
-    if (currencies.length > 1) return res.status(400).json({ message: `Hay saldo pendiente en varias monedas en ${label}: no se puede completar con un solo descuento` });
-    if (target === 'month' && pending.length > 1) return res.status(400).json({ message: `Hay varias mensualidades pendientes en ${label}: revise las deudas del mes` });
-    // The pooled enrollment rule only covers the currency of the package's first charge.
-    if (target === 'enrollment') {
-      const first = [...scope].sort((a, b) => ['matricula', 'gastos_administrativos', 'mensualidad'].indexOf(a.charge.type) - ['matricula', 'gastos_administrativos', 'mensualidad'].indexOf(b.charge.type) || a.charge.id - b.charge.id)[0];
-      if (first.charge.currency !== currencies[0]) return res.status(400).json({ message: 'La inscripción mezcla monedas: no se puede completar con un solo descuento' });
+    // Pending per currency, in order of appearance.
+    const byCurrency = new Map<string, number>();
+    for (const p of pending) byCurrency.set(p.charge.currency, (byCurrency.get(p.charge.currency) ?? 0) + p.remaining);
+    const amounts = [...byCurrency.entries()].map(([currency, total]) => ({ currency, amount: Math.round(total * 100) / 100 }));
+    // Month and package rules waive in a single currency; only the whole cell may split into one rule per currency.
+    if (!isCell) {
+      if (amounts.length > 1) return res.status(400).json({ message: `Hay saldo pendiente en varias monedas en ${label}: no se puede completar con un solo descuento` });
+      if (isMonth && pending.length > 1) return res.status(400).json({ message: `Hay varias mensualidades pendientes en ${label}: revise las deudas del mes` });
+      // The pooled enrollment rule only covers the currency of the package's first charge.
+      if (!isMonth) {
+        const order = ['matricula', 'gastos_administrativos', 'mensualidad'];
+        const first = [...scope].sort((a, b) => order.indexOf(a.charge.type) - order.indexOf(b.charge.type) || a.charge.id - b.charge.id)[0];
+        if (first.charge.currency !== amounts[0].currency) return res.status(400).json({ message: 'La inscripción mezcla monedas: no se puede completar con un solo descuento' });
+      }
     }
-    const amount = Math.round(pending.reduce((s, p) => s + p.remaining, 0) * 100) / 100;
-    const currency = currencies[0];
-    if (dryRun === true) return res.json({ dryRun: true, amount, currency, label });
+    if (dryRun === true) return res.json({ dryRun: true, amount: amounts[0].amount, currency: amounts[0].currency, label, amounts });
 
-    const created = await InscriptionDiscount.create({
-      clientRequestId: key,
-      inscriptionId: inscription.id,
-      reasonId: Number(reasonId),
-      kind: 'fixed',
-      value: amount,
-      ...rule,
-      note: `Saldo pendiente de ${label} completado (${amount.toFixed(2)} ${currency})${note ? ` — ${String(note).trim()}` : ''}`,
-      active: true,
-      createdByPersonId: (req.session as any)?.user?.personId ?? null,
+    const createdRows = await sequelize.transaction(async (t) => {
+      const rows: InscriptionDiscount[] = [];
+      for (const { currency, amount } of amounts) {
+        rows.push(await InscriptionDiscount.create({
+          // The idempotency key guards the whole submission: it rides on the first row only.
+          clientRequestId: rows.length === 0 ? key : null,
+          inscriptionId: inscription.id,
+          reasonId: Number(reasonId),
+          kind: 'fixed',
+          value: amount,
+          ...rule,
+          currency: isCell ? currency : null,
+          note: `Saldo pendiente de ${label} completado (${amount.toFixed(2)} ${currency})${note ? ` — ${String(note).trim()}` : ''}`,
+          active: true,
+          createdByPersonId: (req.session as any)?.user?.personId ?? null,
+        }, { transaction: t }));
+      }
+      return rows;
     });
     await rebalanceAfterDiscount(inscription.id);
-    return res.status(201).json(discountView(created));
+    return res.status(201).json({ ...discountView(createdRows[0]), discounts: createdRows.map(discountView) });
   } catch (error) {
     if (error instanceof UniqueConstraintError && requestKey(req.body?.clientRequestId)) {
       const winner = await InscriptionDiscount.findOne({ where: { clientRequestId: requestKey(req.body.clientRequestId)! } });
@@ -947,7 +974,7 @@ export const updateInscriptionDiscount = async (req: Request, res: Response) => 
       fromMonth: body.fromMonth !== undefined ? body.fromMonth : discount.fromMonth,
       toMonth: body.toMonth !== undefined ? body.toMonth : discount.toMonth,
     };
-    const error = await validateDiscount(merged, period);
+    const error = await validateDiscount(merged, period, { allowCell: discount.appliesTo === 'casilla' && merged.appliesTo === 'casilla' });
     if (error) return res.status(400).json({ message: error });
 
     await discount.update({
@@ -2354,6 +2381,7 @@ export const getPaymentsReport = async (req: Request, res: Response) => {
         kind: d.kind,
         value: Number(d.value),
         appliesTo: d.appliesTo,
+        currency: d.currency ?? null,
         fromMonth: d.fromMonth,
         toMonth: d.toMonth,
         note: d.note ?? null,

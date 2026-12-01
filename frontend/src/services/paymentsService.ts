@@ -446,7 +446,9 @@ export interface LedgerDiscount {
   reasonName: string;
   kind: 'percent' | 'fixed';
   value: number;
-  appliesTo: 'mensualidad' | 'matricula' | 'todo';
+  appliesTo: 'mensualidad' | 'matricula' | 'todo' | 'casilla';
+  /** 'casilla' rules only: the currency of the pooled amount. */
+  currency?: string | null;
   fromMonth: string | null;
   toMonth: string | null;
   note: string | null;
@@ -557,7 +559,7 @@ export interface DiscountReportRow {
   reasonName: string;
   kind: 'percent' | 'fixed';
   value: number;
-  appliesTo: 'mensualidad' | 'matricula' | 'todo';
+  appliesTo: 'mensualidad' | 'matricula' | 'todo' | 'casilla';
   fromMonth: string | null;
   toMonth: string | null;
   note: string | null;
@@ -776,7 +778,7 @@ export interface DiscountPayload {
   reasonId: number;
   kind: 'percent' | 'fixed';
   value: number;
-  appliesTo: 'mensualidad' | 'matricula' | 'todo';
+  appliesTo: 'mensualidad' | 'matricula' | 'todo' | 'casilla';
   fromMonth?: string | null;
   toMonth?: string | null;
   note?: string | null;
@@ -791,8 +793,8 @@ export async function createInscriptionDiscount(inscriptionId: number, payload: 
 
 export interface SettleDiscountPayload {
   reasonId: number;
-  /** 'enrollment' = the whole enrollment package; 'month' = that month's mensualidad. */
-  target: 'enrollment' | 'month';
+  /** 'enrollment' = the enrollment package; 'cell' = the whole enrollment cell (package + manual extras like the uniform); 'month' = that month's mensualidad. */
+  target: 'enrollment' | 'cell' | 'month';
   month?: string;
   note?: string | null;
   /** Only compute the amount that would be waived. */
@@ -801,7 +803,7 @@ export interface SettleDiscountPayload {
   clientRequestId?: string;
 }
 
-export interface SettlePreview { dryRun: true; amount: number; currency: string; label: string }
+export interface SettlePreview { dryRun: true; amount: number; currency: string; label: string; /** Pending per currency (the enrollment cell can mix them). */ amounts: { currency: string; amount: number }[] }
 
 /** Waives exactly what is still owed on the enrollment or a month (a snapshot fixed discount). */
 export async function settleInscriptionDiscount(inscriptionId: number, payload: SettleDiscountPayload & { dryRun: true }): Promise<SettlePreview>;

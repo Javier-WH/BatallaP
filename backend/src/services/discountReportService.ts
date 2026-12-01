@@ -48,7 +48,7 @@ export async function discountSavings(discounts: InscriptionDiscount[]): Promise
     const periods = await SchoolPeriod.findAll({ where: { id: { [Op.in]: [...new Set(charges.map(c => c.schoolPeriodId))] } } });
     const periodById = new Map(periods.map(p => [p.id, p]));
     const rules: DiscountRule[] = ruleRows.map(d => ({
-      id: d.id, kind: d.kind, value: Number(d.value), appliesTo: d.appliesTo,
+      id: d.id, kind: d.kind, value: Number(d.value), appliesTo: d.appliesTo, currency: d.currency,
       fromMonth: d.fromMonth, toMonth: d.toMonth, active: d.active,
     }));
 

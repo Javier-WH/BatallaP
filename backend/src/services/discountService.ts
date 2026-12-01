@@ -14,19 +14,27 @@
  *     on a 55 matrícula takes 55 from it and 15 from the next charge).
  *     A percent applies to each package charge.
  *   - 'todo' = monthly + enrollment + admin fees, rule applied to every charge.
- * Sellable items and extraordinary debts are never discounted.
+ *   - 'casilla' (created ONLY by "Completar saldo" on the enrollment) = the whole
+ *     enrollment CELL as the ledger draws it: every month-less debt except
+ *     extraordinary ('otro') and collaboration ones — package charges first, then
+ *     the manual extras (uniform and other sellable items) by creation order. Always a
+ *     fixed pooled amount in ONE currency (`rule.currency`), because a cell can
+ *     mix currencies (EUR plan + USD uniform): one rule per currency.
+ * Outside 'casilla', sellable items and extraordinary debts are never discounted.
  * One-time charges (no month) are discounted only by rules valid from the start.
  */
 import { BillingWindow, getBillingMonths } from '@/services/billingCalendarService';
 
 export type DiscountKind = 'percent' | 'fixed';
-export type DiscountScope = 'mensualidad' | 'matricula' | 'todo';
+export type DiscountScope = 'mensualidad' | 'matricula' | 'todo' | 'casilla';
 
 export interface DiscountRule {
   id: number;
   kind: DiscountKind;
   value: number;
   appliesTo: DiscountScope;
+  /** Only for 'casilla' rules: the single currency the pooled amount waives (one rule per currency). */
+  currency?: string | null;
   fromMonth: string | null;
   toMonth: string | null;
   active: boolean;
@@ -48,15 +56,20 @@ const DISCOUNTABLE_TYPES = ['mensualidad', 'matricula', 'gastos_administrativos'
 /** Enrollment package order: the month-less plan charges, matrícula first. */
 const PACKAGE_ORDER: Record<string, number> = { matricula: 0, gastos_administrativos: 1, mensualidad: 2 };
 const isPackageCharge = (c: { type: string; month: string | null }) => !c.month && c.type in PACKAGE_ORDER;
+/** Month-less debts the ledger draws inside the enrollment cell (everything but 'otro' and collaborations). */
+const isCellCharge = (c: { type: string; month: string | null }) => !c.month && c.type !== 'otro' && c.type !== 'colaboracion';
+/** Pool order inside the cell: matrícula, gastos, mensualidad, then any extra debt. */
+const cellRank = (type: string) => PACKAGE_ORDER[type] ?? 3;
 
 const scopeMatches = (scope: DiscountScope, charge: { type: string; month: string | null }) => {
+  if (scope === 'casilla') return false; // pooled only (see applyDiscountsToCharges)
   if (scope === 'todo') return DISCOUNTABLE_TYPES.includes(charge.type);
   if (scope === 'matricula') return isPackageCharge(charge);
   return scope === charge.type;
 };
 
-/** A fixed "Solo inscripción" rule is a single pool shared by the package, not a per-charge amount. */
-const isPooledRule = (r: DiscountRule) => r.kind === 'fixed' && r.appliesTo === 'matricula';
+/** A fixed "Solo inscripción" / "casilla" rule is a single pool shared by its charges, not a per-charge amount. */
+const isPooledRule = (r: DiscountRule) => r.kind === 'fixed' && (r.appliesTo === 'matricula' || r.appliesTo === 'casilla');
 
 const windowMatches = (rule: DiscountRule, month: string | null, window: BillingWindow) => {
   if (!month) return rule.fromMonth == null; // one-time charge: only discounts valid from the start
@@ -79,7 +92,7 @@ export function discountForCharge(charge: DiscountableCharge, rules: DiscountRul
 }
 
 /**
- * Annotates every charge with its discount. Fixed "Solo inscripción" rules are
+ * Annotates every charge with its discount. Fixed "Solo inscripción" and "casilla" rules are
  * pooled: the amount is spread over the package charges of `poolPeriodId`
  * (all periods when omitted) that share the currency of the first one.
  * Pooled rules fill whatever room the other rules left on each charge.
@@ -95,9 +108,11 @@ export function applyDiscountsToCharges<T extends DiscountableCharge>(
 
   for (const rule of rules.filter(r => r.active && isPooledRule(r))) {
     if (!windowMatches(rule, null, window)) continue;
+    const wholeCell = rule.appliesTo === 'casilla';
     const pkg = annotated
-      .filter(c => isPackageCharge(c) && (options.poolPeriodId == null || c.schoolPeriodId === options.poolPeriodId))
-      .sort((a, b) => (PACKAGE_ORDER[a.type] - PACKAGE_ORDER[b.type]) || (a.id - b.id));
+      .filter(c => (wholeCell ? isCellCharge(c) && (!rule.currency || c.currency === rule.currency) : isPackageCharge(c))
+        && (options.poolPeriodId == null || c.schoolPeriodId === options.poolPeriodId))
+      .sort((a, b) => (cellRank(a.type) - cellRank(b.type)) || (a.id - b.id));
     if (pkg.length === 0) continue;
     const currency = pkg[0].currency;
     let left = Number(rule.value);

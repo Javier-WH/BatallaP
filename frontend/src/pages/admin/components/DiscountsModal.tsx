@@ -13,8 +13,18 @@ const SCOPE_LABEL: Record<string, string> = {
   matricula: 'Solo inscripción (matrícula, gastos y mensualidad incluida)',
 };
 
-const describeValue = (d: LedgerDiscount) =>
-  d.kind === 'percent' ? `${d.value}%` : `${d.value.toLocaleString('es-VE', { minimumFractionDigits: 2 })} por cobro`;
+// Display-only label of the scope created by "Completar saldo"; it is not offered in the ordinary form.
+const SCOPE_DISPLAY: Record<string, string> = { ...SCOPE_LABEL, casilla: 'Toda la inscripción (matrícula, gastos, mensualidad y demás deudas de la casilla)' };
+
+const describeValue = (d: LedgerDiscount) => d.kind === 'percent'
+  ? `${d.value}%`
+  : d.appliesTo === 'casilla'
+    ? `${d.value.toLocaleString('es-VE', { minimumFractionDigits: 2 })} ${d.currency ?? ''}`.trim()
+    : `${d.value.toLocaleString('es-VE', { minimumFractionDigits: 2 })} por cobro`;
+
+/** The settle selector holds 'enrollment', 'cell' or a month key; the API takes a target plus an optional month. */
+const toSettleRequest = (value: string): { target: 'enrollment' | 'cell' | 'month'; month?: string } =>
+  value === 'enrollment' || value === 'cell' ? { target: value } : { target: 'month', month: value };
 
 const describeRange = (d: LedgerDiscount) => {
   if (!d.fromMonth && !d.toMonth) return 'Todo el período';
@@ -57,11 +67,14 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
     setPreview(null);
     if (!student || kind !== 'settle' || !settleTarget) return;
     let cancelled = false;
-    const isMonth = settleTarget !== 'enrollment';
-    settleInscriptionDiscount(student.inscriptionId, {
-      reasonId: 0, target: isMonth ? 'month' : 'enrollment', month: isMonth ? settleTarget : undefined, dryRun: true,
-    })
-      .then(r => { if (!cancelled) setPreview({ ok: true, text: `Se descontarán ${r.amount.toLocaleString('es-VE', { minimumFractionDigits: 2 })} ${r.currency}, lo que falta por pagar en ${r.label}.` }); })
+    const settleRequest = toSettleRequest(settleTarget);
+    settleInscriptionDiscount(student.inscriptionId, { reasonId: 0, ...settleRequest, dryRun: true })
+      .then(r => {
+        if (cancelled) return;
+        const parts = (r.amounts?.length ? r.amounts : [{ amount: r.amount, currency: r.currency }])
+          .map(a => `${a.amount.toLocaleString('es-VE', { minimumFractionDigits: 2 })} ${a.currency}`);
+        setPreview({ ok: true, text: `Se descontarán ${parts.join(' + ')}, lo que falta por pagar en ${r.label}.` });
+      })
       .catch(err => { if (!cancelled) setPreview({ ok: false, text: err?.response?.data?.message || 'No se pudo calcular el saldo pendiente' }); });
     return () => { cancelled = true; };
   }, [student?.inscriptionId, student?.discounts?.length, kind, settleTarget]);
@@ -69,7 +82,11 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
   if (!student) return null;
 
   const monthOptions = months.map(m => ({ value: m, label: MONTH_NAMES[m] }));
-  const settleOptions = [{ value: 'enrollment', label: 'Inscripción (matrícula, gastos y mensualidad incluida)' }, ...monthOptions.map(o => ({ value: o.value, label: `Mensualidad de ${o.label}` }))];
+  const settleOptions = [
+    { value: 'enrollment', label: 'Inscripción (matrícula, gastos y mensualidad incluida)' },
+    { value: 'cell', label: 'Inscripción y deudas manuales de la casilla (además, uniforme y otros ítems)' },
+    ...monthOptions.map(o => ({ value: o.value, label: `Mensualidad de ${o.label}` })),
+  ];
 
   const handleAdd = async () => {
     if (addLock.current) return;
@@ -78,9 +95,8 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
       const values = await form.validateFields();
       setSaving(true);
       if (values.kind === 'settle') {
-        const isMonth = values.settleTarget !== 'enrollment';
         await settleInscriptionDiscount(student.inscriptionId, {
-          reasonId: values.reasonId, target: isMonth ? 'month' : 'enrollment', month: isMonth ? values.settleTarget : undefined, note: values.note,
+          reasonId: values.reasonId, ...toSettleRequest(values.settleTarget), note: values.note,
           clientRequestId: requestId.current,
         });
       } else {
@@ -130,7 +146,7 @@ const DiscountsModal: React.FC<Props> = ({ student, months, onClose, onChanged }
         columns={[
           { title: 'Motivo', dataIndex: 'reasonName', key: 'reason', render: (v: string, d: LedgerDiscount) => <span>{v}{d.note ? <small style={{ display: 'block', color: '#6B7280' }}>{d.note}</small> : null}</span> },
           { title: 'Descuento', key: 'value', render: (_: any, d: LedgerDiscount) => <Tag color="green">{describeValue(d)}</Tag> },
-          { title: 'Aplica a', key: 'scope', render: (_: any, d: LedgerDiscount) => SCOPE_LABEL[d.appliesTo] },
+          { title: 'Aplica a', key: 'scope', render: (_: any, d: LedgerDiscount) => SCOPE_DISPLAY[d.appliesTo] },
           { title: 'Vigencia', key: 'range', render: (_: any, d: LedgerDiscount) => describeRange(d) },
           {
             title: '', key: 'actions',

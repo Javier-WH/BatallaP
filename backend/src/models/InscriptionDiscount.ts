@@ -3,7 +3,7 @@ import sequelize from '@/config/database';
 import type { DiscountKind, DiscountScope } from '@/services/discountService';
 
 export const DISCOUNT_KINDS: DiscountKind[] = ['percent', 'fixed'];
-export const DISCOUNT_SCOPES: DiscountScope[] = ['mensualidad', 'matricula', 'todo'];
+export const DISCOUNT_SCOPES: DiscountScope[] = ['mensualidad', 'matricula', 'todo', 'casilla'];
 
 interface InscriptionDiscountAttributes {
   id: number;
@@ -12,6 +12,7 @@ interface InscriptionDiscountAttributes {
   kind: DiscountKind;          // 'percent' of each affected charge, or 'fixed' amount per affected charge
   value: number;
   appliesTo: DiscountScope;
+  currency: string | null;     // 'casilla' rules only: the currency this pooled amount waives
   fromMonth: string | null;    // first month it applies (null = from the start)
   toMonth: string | null;      // last month it applies (null = until the end)
   note: string | null;
@@ -21,7 +22,7 @@ interface InscriptionDiscountAttributes {
 }
 
 interface InscriptionDiscountCreationAttributes
-  extends Optional<InscriptionDiscountAttributes, 'id' | 'fromMonth' | 'toMonth' | 'note' | 'active' | 'createdByPersonId' | 'clientRequestId'> {}
+  extends Optional<InscriptionDiscountAttributes, 'id' | 'currency' | 'fromMonth' | 'toMonth' | 'note' | 'active' | 'createdByPersonId' | 'clientRequestId'> {}
 
 class InscriptionDiscount extends Model<InscriptionDiscountAttributes, InscriptionDiscountCreationAttributes>
   implements InscriptionDiscountAttributes {
@@ -31,6 +32,7 @@ class InscriptionDiscount extends Model<InscriptionDiscountAttributes, Inscripti
   public kind!: DiscountKind;
   public value!: number;
   public appliesTo!: DiscountScope;
+  public currency!: string | null;
   public fromMonth!: string | null;
   public toMonth!: string | null;
   public note!: string | null;
@@ -65,6 +67,7 @@ InscriptionDiscount.init(
       },
     },
     appliesTo: { type: DataTypes.ENUM(...DISCOUNT_SCOPES), allowNull: false, defaultValue: 'todo' },
+    currency: { type: DataTypes.STRING(10), allowNull: true },
     fromMonth: { type: DataTypes.STRING(3), allowNull: true },
     toMonth: { type: DataTypes.STRING(3), allowNull: true },
     note: { type: DataTypes.TEXT, allowNull: true },

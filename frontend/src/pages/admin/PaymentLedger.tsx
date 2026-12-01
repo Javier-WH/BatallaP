@@ -2090,10 +2090,27 @@ function Stat({ label, value, icon, tone, large }: {
   label: string; value: string | number; icon?: React.ReactNode; tone?: string; large?: boolean;
 }) {
   return (
-    <div className="flex flex-col justify-center px-4 py-1.5">
+    <div className="flex flex-col justify-center px-4 py-1.5 bg-white grow">
       <span className="text-[9px] font-semibold text-[#8B909A] uppercase tracking-wide flex items-center gap-1">{icon}{label}</span>
       <span className={`font-bold tabular-nums ${large ? 'text-lg leading-tight' : 'text-sm'} ${tone ?? ''}`}>{value}</span>
     </div>
+  );
+}
+
+/**
+ * Toolbar action button. Labeled on phones (<sm, where the buttons wrap onto
+ * their own rows) and on wide screens; icon-only in between, where the tooltip
+ * and aria-label carry the meaning so the bar never overflows.
+ */
+function ToolbarAction({ icon, label, title, onClick, disabled }: {
+  icon: React.ReactNode; label: string; title: string; onClick: () => void; disabled?: boolean;
+}) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} title={title} aria-label={label}
+      className="flex items-center justify-center gap-1.5 px-3 py-2 bg-white grow sm:grow-0 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478] hover:bg-[#F5F7FA] disabled:opacity-50 disabled:cursor-not-allowed">
+      {icon}
+      <span className="inline sm:hidden min-[1700px]:inline">{label}</span>
+    </button>
   );
 }
 
@@ -2523,9 +2540,10 @@ export default function PaymentLedger() {
   return (
     <div className="h-full flex flex-col overflow-hidden bg-[#EDEEF1] font-sans text-[#14181F] px-6 pt-6 pb-1">
       <div className="w-full flex-1 min-h-0 flex flex-col">
-        {/* toolbar */}
-        <div className="shrink-0 flex items-stretch justify-between bg-white border border-[#C5CAD2] mb-px flex-wrap">
-          <div className="flex items-center gap-3 px-4 py-3 border-r border-[#E4E6EB]">
+        {/* toolbar — every group grows and wraps; gap-px over the divider-colored
+            background draws the separators wherever a row breaks */}
+        <div className="shrink-0 flex flex-wrap gap-px bg-[#E4E6EB] border border-[#C5CAD2] mb-px">
+          <div className="flex items-center gap-3 px-4 py-3 bg-white grow sm:grow-0">
             <span className="text-[10px] font-semibold text-[#8B909A] uppercase tracking-wide">Sección</span>
             <select
               value={selectedSection ? `${selectedSection.gradeId}-${selectedSection.sectionId ?? 'null'}` : ''}
@@ -2536,7 +2554,7 @@ export default function PaymentLedger() {
                 const found = sections.find(s => s.gradeId === gid && s.sectionId === sid);
                 setSelectedSection(found ?? null);
               }}
-              className="text-sm font-bold border border-[#C5CAD2] px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#2F5EA8]"
+              className="text-sm font-bold border border-[#C5CAD2] px-2 py-1 min-w-0 grow sm:grow-0 focus:outline-none focus:ring-2 focus:ring-[#2F5EA8]"
             >
               <option value="" disabled>Seleccionar…</option>
               {sections.map(s => (
@@ -2545,9 +2563,9 @@ export default function PaymentLedger() {
             </select>
           </div>
           {selectedSection && (
-            <div className="flex items-stretch divide-x divide-[#E4E6EB]">
+            <div className="flex flex-wrap gap-px bg-[#E4E6EB] grow">
               <Stat label="Total pagado" value={totalPaidText} icon={<DollarSign size={10} />} tone="text-[#0F7A45]" large />
-              <div className="flex flex-col justify-center px-3 py-1 gap-0.5" title="La deuda se calcula hasta este mes de cobro, inclusive (inscripción y deudas de otros períodos siempre cuentan)">
+              <div className="flex flex-col justify-center px-3 py-1 gap-0.5 bg-white grow" title="La deuda se calcula hasta este mes de cobro, inclusive (inscripción y deudas de otros períodos siempre cuentan)">
                 <span className="text-[9px] font-semibold text-[#8B909A] uppercase tracking-wide">Deuda hasta</span>
                 <select value={cutoffMonth} onChange={e => setCutoffChoice(e.target.value)}
                   className="text-xs font-bold border border-[#C5CAD2] px-1 py-0.5 focus:outline-none focus:ring-2 focus:ring-[#2F5EA8]">
@@ -2559,61 +2577,41 @@ export default function PaymentLedger() {
               <Stat label="Estudiantes" value={students.length} />
             </div>
           )}
-          {/* Always right-aligned. Section-only tools (search, export) enter from the LEFT, so the two always-present buttons never move. */}
-          <div className="flex items-stretch flex-1 min-w-full min-[1500px]:min-w-0 justify-end border-t border-[#E4E6EB] min-[1500px]:border-t-0">
-            {selectedSection && (
-              <div className="flex items-center px-3 py-2 min-[1500px]:border-l border-[#E4E6EB] flex-1 min-[1500px]:flex-none">
-                <div className="relative w-full min-[1500px]:w-auto">
-                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
-                  <input
-                    value={query}
-                    onChange={e => setQuery(e.target.value)}
-                    placeholder="Buscar estudiante…"
-                    className="pl-8 pr-3 py-1.5 text-sm border border-[#C5CAD2] w-full min-[1500px]:w-48
-                      focus:outline-none focus:ring-2 focus:ring-[#2F5EA8] focus:border-[#2F5EA8] placeholder:text-[#9CA3AF]"
-                  />
-                </div>
+          {selectedSection && (
+            <div className="flex items-center px-3 py-2 bg-white grow sm:grow-0">
+              <div className="relative w-full sm:w-48">
+                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
+                <input
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  placeholder="Buscar estudiante…"
+                  className="pl-8 pr-3 py-1.5 text-sm border border-[#C5CAD2] w-full
+                    focus:outline-none focus:ring-2 focus:ring-[#2F5EA8] focus:border-[#2F5EA8] placeholder:text-[#9CA3AF]"
+                />
               </div>
-            )}
-            {selectedSection && (
-              <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
-                <button type="button" onClick={handleExport} disabled={exporting || filteredStudents.length === 0}
-                  title="Descargar en Excel la lista de estudiantes (en el orden mostrado) con sus totales pagados y deudas hasta el mes elegido"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478] disabled:opacity-50 disabled:cursor-not-allowed">
-                  <FileSpreadsheet size={14} /> {exporting ? 'Exportando…' : 'Exportar a Excel'}
-                </button>
-              </div>
-            )}
-            <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
-              <button type="button" onClick={() => setWithdrawnModal(true)}
-                title="Registrar una deuda a un estudiante retirado (incluidas deudas históricas)"
-                className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
-                <UserX size={14} /> Deuda a retirado…
-              </button>
             </div>
+          )}
+          {/* Actions: pushed to the right edge; labeled on phones and wide screens, icon-only between */}
+          <div className="flex flex-wrap gap-px bg-[#E4E6EB] grow justify-end">
+            {selectedSection && (
+              <ToolbarAction onClick={handleExport} disabled={exporting || filteredStudents.length === 0}
+                title="Descargar en Excel la lista de estudiantes (en el orden mostrado) con sus totales pagados y deudas hasta el mes elegido"
+                icon={<FileSpreadsheet size={14} />} label={exporting ? 'Exportando…' : 'Exportar a Excel'} />
+            )}
+            <ToolbarAction onClick={() => setWithdrawnModal(true)}
+              title="Registrar una deuda a un estudiante retirado (incluidas deudas históricas)"
+              icon={<UserX size={14} />} label="Deuda a retirado…" />
             {selectedSection && selectedSection.sectionId != null && (
-              <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
-                <button type="button" onClick={() => setCollabModal(true)}
-                  title="Cobros eventuales (actividades de Navidad, carnaval…): crearlos, agregarlos a esta sección y ver quién los ha pagado"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
-                  <HeartHandshake size={14} /> Colaboraciones
-                </button>
-              </div>
+              <ToolbarAction onClick={() => setCollabModal(true)}
+                title="Cobros eventuales (actividades de Navidad, carnaval…): crearlos, agregarlos a esta sección y ver quién los ha pagado"
+                icon={<HeartHandshake size={14} />} label="Colaboraciones" />
             )}
-            <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
-              <button type="button" onClick={() => setPaymentSearchModal(true)}
-                title="Buscar un pago por su referencia en todas las secciones y períodos"
-                className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
-                <Search size={14} /> Buscar pago
-              </button>
-            </div>
-            <div className="flex items-center px-3 py-2 border-l border-[#E4E6EB]">
-              <button type="button" onClick={() => setReportModal(true)}
-                title="Resumen de pagos y entregas de items de todas las secciones: filtrar por fecha o usuario, totales e impresión"
-                className="flex items-center gap-1.5 text-xs font-semibold text-[#2F5EA8] hover:text-[#1E4478]">
-                <FileText size={14} /> Resumen de movimientos
-              </button>
-            </div>
+            <ToolbarAction onClick={() => setPaymentSearchModal(true)}
+              title="Buscar un pago por su referencia en todas las secciones y períodos"
+              icon={<Search size={14} />} label="Buscar pago" />
+            <ToolbarAction onClick={() => setReportModal(true)}
+              title="Resumen de pagos y entregas de items de todas las secciones: filtrar por fecha o usuario, totales e impresión"
+              icon={<FileText size={14} />} label="Resumen de movimientos" />
           </div>
         </div>
 

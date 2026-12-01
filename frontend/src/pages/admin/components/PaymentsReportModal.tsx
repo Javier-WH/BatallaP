@@ -92,7 +92,7 @@ const equivalentText = (r: PaymentReportRow) => {
 const allocText = (r: PaymentReportRow) =>
   r.allocations.map(a => `${money(a.amount)} ${a.currency ?? ''} ${a.description ?? ''}${a.month ? ` (${a.month})` : ''}`.trim()).join('; ');
 
-const SCOPE_TEXT: Record<string, string> = { todo: 'Mensualidad e inscripción', mensualidad: 'Mensualidades', matricula: 'Inscripción' };
+const SCOPE_TEXT: Record<string, string> = { todo: 'Mensualidad e inscripción', mensualidad: 'Mensualidades', matricula: 'Inscripción', casilla: 'Toda la inscripción (incl. uniforme y otros)' };
 const discountValueText = (d: DiscountReportRow) => (d.kind === 'percent' ? `${d.value}%` : `${money(d.value)} por cobro`);
 const discountRangeText = (d: DiscountReportRow) => {
   if (!d.fromMonth && !d.toMonth) return 'Todo el período';

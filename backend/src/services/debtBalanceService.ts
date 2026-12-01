@@ -159,7 +159,7 @@ export async function loadNetCharges(
   if (charges.length === 0) return [];
   const ruleRows = await InscriptionDiscount.findAll({ where: { inscriptionId, active: true }, transaction });
   const rules: DiscountRule[] = ruleRows.map(d => ({
-    id: d.id, kind: d.kind, value: Number(d.value), appliesTo: d.appliesTo,
+    id: d.id, kind: d.kind, value: Number(d.value), appliesTo: d.appliesTo, currency: d.currency,
     fromMonth: d.fromMonth, toMonth: d.toMonth, active: d.active,
   }));
   const periodIds = [...new Set(charges.map(c => c.schoolPeriodId))];

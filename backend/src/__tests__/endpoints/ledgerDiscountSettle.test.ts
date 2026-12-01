@@ -73,6 +73,61 @@ describe('Discount that settles what is still owed ("completar saldo")', () => {
     await settle({ target: 'enrollment', dryRun: true }).expect(400);
   });
 
+  it('target "cell" also covers month-less extras added by hand (uniform), not just the plan', async () => {
+    const mat = await charge('matricula', null, 100);
+    const uniform = await charge('item', null, 40);
+    await pay(70); // fills the matrícula first: 30 + the 40 uniform still owed
+    // The plain enrollment option keeps its old scope: the package alone (30 left on the matrícula)
+    const packageOnly = await settle({ target: 'enrollment', dryRun: true }).expect(200);
+    expect(packageOnly.body.amount).toBe(30);
+    const preview = await settle({ target: 'cell', dryRun: true }).expect(200);
+    expect(preview.body).toMatchObject({ amount: 70, currency: 'USD', amounts: [{ currency: 'USD', amount: 70 }] });
+
+    const created = await settle({ target: 'cell' }).expect(201);
+    expect(created.body).toMatchObject({ appliesTo: 'casilla', currency: 'USD', value: 70 });
+    expect(await allocated(mat.id)).toBeCloseTo(70 - (await allocated(uniform.id)), 2); // paid money stays allocated
+    const after = await settle({ target: 'cell', dryRun: true }).expect(400); // everything in the cell is settled
+    expect(after.body.message).toMatch(/no tiene saldo pendiente/i);
+  });
+
+  it('a cell mixing currencies (EUR plan + USD uniform) gets one rule per currency', async () => {
+    await charge('matricula', null, 100, 'EUR');
+    await charge('item', null, 40, 'USD');
+    // The package-only option cannot mix currencies: the uniform is not part of the package, so it stays single-currency
+    const packageOnly = await settle({ target: 'enrollment', dryRun: true }).expect(200);
+    expect(packageOnly.body.amounts).toEqual([{ currency: 'EUR', amount: 100 }]);
+    const preview = await settle({ target: 'cell', dryRun: true }).expect(200);
+    expect(preview.body.amounts).toEqual([{ currency: 'EUR', amount: 100 }, { currency: 'USD', amount: 40 }]);
+
+    const res = await settle({ target: 'cell', note: 'Beca total' }).expect(201);
+    expect(res.body.discounts).toHaveLength(2);
+    const rows = await InscriptionDiscount.findAll({ where: { inscriptionId: insc.id }, order: [['id', 'ASC']] });
+    expect(rows.map(r => [r.appliesTo, r.currency, Number(r.value)])).toEqual([['casilla', 'EUR', 100], ['casilla', 'USD', 40]]);
+    await settle({ target: 'cell', dryRun: true }).expect(400);
+  });
+
+  it('the cell never includes extraordinary ("otro") or other-month debts', async () => {
+    await charge('matricula', null, 100);
+    await charge('otro', null, 25);
+    await charge('mensualidad', 'Oct', 50);
+    const preview = await settle({ target: 'cell', dryRun: true }).expect(200);
+    expect(preview.body.amount).toBe(100);
+  });
+
+  it('a repeated submission (same clientRequestId) does not create the per-currency rules twice', async () => {
+    await charge('matricula', null, 100, 'EUR');
+    await charge('item', null, 40, 'USD');
+    await settle({ target: 'cell', clientRequestId: 'same-submission' }).expect(201);
+    await settle({ target: 'cell', clientRequestId: 'same-submission' }).expect(200);
+    expect(await InscriptionDiscount.count({ where: { inscriptionId: insc.id } })).toBe(2);
+  });
+
+  it('the whole-cell scope cannot be created through the ordinary discount form', async () => {
+    const res = await agent.post(`/api/ledger/inscriptions/${insc.id}/discounts`)
+      .send({ reasonId: reason.id, kind: 'fixed', value: 10, appliesTo: 'casilla' }).expect(400);
+    expect(res.body.message).toMatch(/Completar saldo/i);
+  });
+
   it('removing the settling discount brings the debt back', async () => {
     await charge('mensualidad', 'Oct', 100);
     await pay(60);
