@@ -22,7 +22,7 @@ import {
 } from './subjectOrderService';
 import { filterActiveGroupSubjects, filterActiveGroupSubjectsForTerm } from './subjectGroupService';
 import { resolveGradeStatus, roundGrade, roundFinalGrade, isPassingGrade } from './gradeEvaluationService';
-import { TermGradeSyncService } from './termGradeSyncService';
+import { TermGradeSyncService, overrideKey } from './termGradeSyncService';
 import { GradeCalculationService } from './gradeCalculationService';
 
 const resolveInstitutionPlantelId = async (transaction?: Transaction): Promise<number | null> => {
@@ -311,9 +311,12 @@ export class FinalGradeCalculator {
           }
         });
 
+        // Lapsos typed by hand (override) are final: they win over whatever the evaluations add up to.
+        const typed = await TermGradeSyncService.loadOverrides([insSub.id], { transaction: options.transaction });
+
         syncedTermGrades = terms.map((t: Term) => ({
           termId: t.id,
-          score: roundFinalGrade(termScores[t.id] || 0),
+          score: typed.get(overrideKey(insSub.id, t.id))?.score ?? roundFinalGrade(termScores[t.id] || 0),
         }));
       }
 

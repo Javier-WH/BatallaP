@@ -2,7 +2,7 @@ import { Transaction } from 'sequelize';
 import GradeChangeLog from '@/models/GradeChangeLog';
 
 export interface LogGradeChangeParams {
-  entityType: 'qualification' | 'subject_final_grade' | 'historical_grade' | 'inscription_subject_revision' | 'pending_subject_encounter';
+  entityType: 'qualification' | 'subject_final_grade' | 'historical_grade' | 'inscription_subject_revision' | 'pending_subject_encounter' | 'term_grade_override';
   entityId: number;
   previousScore: number | null;
   newScore: number | null;

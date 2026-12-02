@@ -76,6 +76,7 @@ const GradeAuditLog: React.FC = () => {
     historical_grade: { label: 'Histórica', color: 'orange' },
     inscription_subject_revision: { label: 'Revisión', color: 'magenta' },
     pending_subject_encounter: { label: 'Materia Pendiente', color: 'gold' },
+    term_grade_override: { label: 'Nota de lapso (override)', color: 'volcano' },
   };
 
   const gradeTypeLabels: Record<string, string> = {

@@ -123,6 +123,8 @@ interface InscriptionSubject {
   sectionId?: number | null;
   subjectId?: number | null;
   qualifications: Qualification[];
+  /** Lapso grade typed by hand by Control de Estudios: it replaces the total computed from the evaluations. */
+  termOverride?: { score: number; overriddenAt?: string | null } | null;
 }
 
 interface Student {
@@ -1794,6 +1796,11 @@ const totalPercentage = evaluationPlan?.reduce((acc, curr) => acc + Number(curr?
           z-index: 1;
         }
         .grading-absent input { opacity: 0; }
+        /* Lapso grade typed by hand: the evaluations are struck out and hatched — they do not count */
+        .grading-overridden { background-image: repeating-linear-gradient(135deg, rgba(180, 83, 9, 0.14) 0 4px, transparent 4px 9px); }
+        .grading-overridden input, .grading-overridden .ant-input-number-input {
+          text-decoration: line-through; text-decoration-thickness: 2px; text-decoration-color: #b45309; opacity: 0.55;
+        }
         /* table row hover handled by global theme rules */
         /* Luxury Scrollbar */
         .grading-table-container::-webkit-scrollbar { height: 8px; width: 8px; }
@@ -2691,6 +2698,10 @@ const totalPercentage = evaluationPlan?.reduce((acc, curr) => acc + Number(curr?
                           });
                           // Minimum final grade is 01 — even if all evaluations are 0/absent
                           if (hasAnyScore && rowTotal < 1) rowTotal = 1;
+                          // A lapso grade typed by hand by Control de Estudios replaces the whole calculation
+                          const termOverride = insSub?.termOverride ?? null;
+                          const isOverridden = termOverride != null;
+                          if (isOverridden) rowTotal = termOverride!.score;
 
                           return (
                             <tr key={enrollment.id} className="grading-row">
@@ -2716,7 +2727,7 @@ const totalPercentage = evaluationPlan?.reduce((acc, curr) => acc + Number(curr?
 
                                 return (
                                   <React.Fragment key={item.id}>
-                                  <td key={`${item.id}-a`} className={`grading-cell${isAbsent ? ' grading-absent' : ''}`} style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', borderLeft: colIndex > 0 ? '2px solid color-mix(in srgb, var(--color-text-main) 35%, transparent)' : undefined, textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px', cursor: (isReadOnly || q?.isLockedByTimer) ? 'default' : 'context-menu', position: 'relative' }}
+                                  <td key={`${item.id}-a`} className={`grading-cell${isAbsent ? ' grading-absent' : ''}${isOverridden ? ' grading-overridden' : ''}`} style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', borderLeft: colIndex > 0 ? '2px solid color-mix(in srgb, var(--color-text-main) 35%, transparent)' : undefined, textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px', cursor: (isReadOnly || q?.isLockedByTimer) ? 'default' : 'context-menu', position: 'relative' }}
                                     title={(isReadOnly || q?.isLockedByTimer) ? (q?.isLockedByTimer ? 'Mantén presionado para solicitar permiso de edición' : undefined) : "Click derecho: marcar/desmarcar inasistente. Click izquierdo: desmarcar NP"}
                                     onContextMenu={(e) => {
                                       if (isReadOnly || q?.isLockedByTimer) return;
@@ -2882,7 +2893,7 @@ const totalPercentage = evaluationPlan?.reduce((acc, curr) => acc + Number(curr?
                                     />
                                   </td>
                                   {hasRemedial && (
-                                    <td key={`${item.id}-b`} className="grading-cell remedial-cell" style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px', position: 'relative' }}
+                                    <td key={`${item.id}-b`} className={`grading-cell remedial-cell${isOverridden ? ' grading-overridden' : ''}`} style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px', position: 'relative' }}
                                       onContextMenu={(e) => e.preventDefault()}
                                     >
                                       {q?.isRemedialLockedByTimer && q?.id && !isSelectedTermBlocked && (
@@ -3039,9 +3050,14 @@ const totalPercentage = evaluationPlan?.reduce((acc, curr) => acc + Number(curr?
                                 );
                               })}
                               <td style={{ padding: '2px 4px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', fontWeight: 700, fontSize: 12 }}>
-                                <Tag color={roundGrade(rowTotal) >= passingGrade ? 'green' : 'red'} style={{ margin: 0 }}>
-                                  {padGrade(rowTotal)}
-                                </Tag>
+                                <Tooltip title={isOverridden ? 'Nota colocada por Control de Estudios: reemplaza el cálculo de las evaluaciones de este lapso' : undefined}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    {isOverridden && <LockOutlined style={{ fontSize: 11, color: '#b45309' }} />}
+                                    <Tag color={roundGrade(rowTotal) >= passingGrade ? 'green' : 'red'} style={{ margin: 0, outline: isOverridden ? '1px dashed #b45309' : undefined, outlineOffset: 1 }}>
+                                      {padGrade(rowTotal)}
+                                    </Tag>
+                                  </span>
+                                </Tooltip>
                               </td>
                             </tr>
                           );

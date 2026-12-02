@@ -9,7 +9,8 @@ import {
   CheckCircleOutlined,
   WarningOutlined,
   FileExcelOutlined,
-  EditOutlined
+  EditOutlined,
+  LockOutlined
 } from '@ant-design/icons';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -63,6 +64,8 @@ interface CouncilStudent {
     inscriptionSubjectId: number;
     points: number;
     councilPointId?: number;
+    /** The lapso grade was typed by hand by Control de Estudios: shown fixed, takes no council points. */
+    termOverride?: boolean;
     grade: number;
     includeInAverage?: boolean;
     hasOtherTermsPoints: boolean;
@@ -74,6 +77,7 @@ interface CouncilStudent {
       baseGrade: number;
       councilPoints: number;
       finalGrade: number;
+      overridden?: boolean;
     }[];
     allTermsData?: {
       termId: number;
@@ -82,6 +86,7 @@ interface CouncilStudent {
       baseGrade: number;
       councilPoints: number;
       finalGrade: number;
+      overridden?: boolean;
     }[];
   }[];
 }
@@ -689,6 +694,7 @@ const CourseCouncil: React.FC = () => {
       const updates: any[] = [];
       studentsData.forEach(student => {
         student.subjects.forEach(subject => {
+          if (subject.termOverride) return; // fixed grade: no council points apply
           updates.push({
             inscriptionSubjectId: subject.inscriptionSubjectId,
             termId: selectedTerm.id,
@@ -1652,6 +1658,7 @@ const CourseCouncil: React.FC = () => {
                       <div>Nota base: <strong>{formatGrade(pt.baseGrade, enableRounding)}</strong></div>
                       <div>Puntos de consejo: <strong>+{pt.councilPoints}</strong></div>
                       <div>Nota final: <strong>{formatGrade(pt.finalGrade, enableRounding)}</strong></div>
+                      {pt.overridden && <div style={{ marginTop: 4, color: '#fadb14' }}>Nota colocada manualmente por Control de Estudios</div>}
                     </div>
                   }
                 >
@@ -1660,9 +1667,10 @@ const CourseCouncil: React.FC = () => {
                     flexDirection: 'column',
                     alignItems: 'center',
                     padding: '2px 0',
+                    ...(pt.overridden ? { background: '#fffbeb', outline: '1px dashed #b45309', borderRadius: 4 } : {}),
                   }}>
                     <Text style={{ fontSize: 9, fontWeight: 700, color: pt.councilPoints > 0 ? '#fa8c16' : '#bfbfbf', lineHeight: '11px' }}>
-                      +{pt.councilPoints}
+                      {pt.overridden ? <LockOutlined style={{ color: '#b45309' }} /> : `+${pt.councilPoints}`}
                     </Text>
                     <Text style={{ fontSize: 13, fontWeight: 800, color: !isPassingGrade(pt.finalGrade, passingGrade) ? '#cf1322' : '#389e0d' }}>
                       {formatGrade(pt.finalGrade, enableRounding)}
@@ -1691,8 +1699,12 @@ const CourseCouncil: React.FC = () => {
               if (!subjectData) return <Text type="secondary">-</Text>;
               const baseGrade = subjectData.grade || 0;
               return (
-                <Tooltip title="Nota Base del lapso actual">
-                  <Text style={{ fontSize: 14, color: !isPassingGrade(baseGrade, passingGrade) ? '#cf1322' : '#262626', fontWeight: 600 }}>
+                <Tooltip title={subjectData.termOverride ? 'Nota colocada manualmente por Control de Estudios: reemplaza el cálculo' : 'Nota Base del lapso actual'}>
+                  <Text style={{
+                    fontSize: 14, color: !isPassingGrade(baseGrade, passingGrade) ? '#cf1322' : '#262626', fontWeight: 600,
+                    ...(subjectData.termOverride ? { background: '#fffbeb', outline: '1px dashed #b45309', borderRadius: 4, padding: '0 4px' } : {}),
+                  }}>
+                    {subjectData.termOverride && <LockOutlined style={{ fontSize: 10, color: '#b45309', marginRight: 3 }} />}
                     {formatGrade(baseGrade, enableRounding)}
                   </Text>
                 </Tooltip>
@@ -1710,6 +1722,13 @@ const CourseCouncil: React.FC = () => {
                 ? record.subjects.find(s => s.groupId === colDef.groupId)
                 : record.subjects.find(s => s.id === colDef.subjectId);
               if (!subjectData) return <Text type="secondary">-</Text>;
+              if (subjectData.termOverride) {
+                return (
+                  <Tooltip title="Nota fija colocada por Control de Estudios: no admite puntos de consejo">
+                    <LockOutlined style={{ color: '#b45309' }} />
+                  </Tooltip>
+                );
+              }
               return (
                 <Input
                   value={subjectData.points}

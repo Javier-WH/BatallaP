@@ -9,13 +9,18 @@ interface SubjectTermGradeAttributes {
   termId: number;
   score: number;
   calculatedAt: Date;
+  /** True when Control de Estudios typed this lapso grade by hand: the sync never recalculates it. */
+  isOverride?: boolean;
+  /** User (users.id) who set the override. */
+  overriddenBy?: number | null;
+  overriddenAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
 type SubjectTermGradeCreationAttributes = Optional<
   SubjectTermGradeAttributes,
-  'id' | 'calculatedAt'
+  'id' | 'calculatedAt' | 'isOverride' | 'overriddenBy' | 'overriddenAt'
 >;
 
 class SubjectTermGrade
@@ -27,6 +32,9 @@ class SubjectTermGrade
   public termId!: number;
   public score!: number;
   public calculatedAt!: Date;
+  public isOverride!: boolean;
+  public overriddenBy!: number | null;
+  public overriddenAt!: Date | null;
 
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -64,6 +72,19 @@ SubjectTermGrade.init(
       type: DataTypes.DATE,
       allowNull: false,
       defaultValue: DataTypes.NOW,
+    },
+    isOverride: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    overriddenBy: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+    },
+    overriddenAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
     },
   },
   {

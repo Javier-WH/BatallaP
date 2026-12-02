@@ -7,6 +7,7 @@ import sequelize from '@/config/database';
 import { RevisionPeriodService, getPersonIdsWithUnresolvedPending } from '@/services/revisionPeriodService';
 import { sortInscriptions } from '@/services/studentSortService';
 import { logGradeChange } from '@/services/gradeChangeLogService';
+import { TermGradeSyncService, overrideKey } from '@/services/termGradeSyncService';
 import {
   getSubjectOrderMapByGradeAndPeriod,
   getSubjectNotRepairableMapByGradeAndPeriod,
@@ -416,6 +417,11 @@ export const getRevisionStudents = async (req: Request, res: Response) => {
       pendingSubjectRows.map(p => `${p.newInscriptionId}-${p.subjectId}`)
     );
 
+    // Lapso grades typed by hand (override) are final: they decide who fails, whatever the evaluations add up to.
+    const typedTermGrades = await TermGradeSyncService.loadOverrides(
+      allInscriptions.flatMap((i: any) => (i.inscriptionSubjects || []).map((is: any) => is.id)),
+    );
+
     for (const ins of allInscriptions) {
       // Skip students who still owe pending subjects — they cannot go to revision.
       if (excludedPersonIds.has((ins as any).personId)) continue;
@@ -453,6 +459,11 @@ export const getRevisionStudents = async (req: Request, res: Response) => {
           if (cp.termId && termScores[cp.termId] !== undefined) {
             termScores[cp.termId] += pVal;
           }
+        });
+
+        termIds.forEach(tid => {
+          const typed = typedTermGrades.get(overrideKey(insSub.id, tid));
+          if (typed) termScores[tid] = typed.score;
         });
 
         let totalAccumulated = 0;

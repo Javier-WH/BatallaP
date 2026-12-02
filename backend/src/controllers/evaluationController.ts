@@ -80,7 +80,7 @@ const createCriteria = async (evaluationPlanId: number, criteria: CriterionInput
   }
 };
 import { TermSectionClosureService } from '@/services/termSectionClosureService';
-import { TermGradeSyncService } from '@/services/termGradeSyncService';
+import { TermGradeSyncService, TermOverrideError, overrideKey } from '@/services/termGradeSyncService';
 import { sortInscriptions, fieldExpr, quoteQualified } from '@/services/studentSortService';
 import { alignSubjectSections } from '@/services/inscriptionSubjectSectionService';
 import { logGradeChange } from '@/services/gradeChangeLogService';
@@ -651,12 +651,21 @@ export const getStudentsForAssignment = async (req: Request, res: Response) => {
     // disable editing (including the long-press edit request overlay).
     const sectionReadOnly = await TermSectionClosureService.isSectionReadOnly(requestedTermId, sectionId, pg.gradeId);
 
+    // Lapso grades typed by hand by Control de Estudios (boletín of a mid-year transfer): the grid shows
+    // them instead of the total computed from the evaluations.
+    const overrideMap = await TermGradeSyncService.loadOverrides(
+      (inscriptions as any[]).flatMap(ins => (ins.inscriptionSubjects || []).map((is: any) => is.id)),
+      { termId: requestedTermId },
+    );
+
     // Process audit flags and timer locks in nested qualifications using GradeChangeLog data
     const parsed = (inscriptions as any[]).map(ins => {
       const j = ins.toJSON() as any;
       j.sectionReadOnly = sectionReadOnly;
       if (j.inscriptionSubjects) {
         j.inscriptionSubjects.forEach((is: any) => {
+          const override = overrideMap.get(overrideKey(is.id, requestedTermId));
+          is.termOverride = override ? { score: override.score, overriddenAt: override.overriddenAt } : null;
           if (is.qualifications) {
             is.qualifications.forEach((q: any) => {
               const allAudits = auditMap.get(q.id) || [];
@@ -1285,6 +1294,100 @@ const hasRole = (user: any, roles: string[]): boolean => {
   if (!user || !user.roles) return false;
   const userRoles = user.roles.map((r: any) => typeof r === 'string' ? r : r.name);
   return roles.some(role => userRoles.includes(role));
+};
+
+/**
+ * PUT /evaluation/term-grade-override
+ * Body: { inscriptionSubjectId, termId, score, reason? }
+ *
+ * Control de Estudios (and Master) types the final grade of one subject in one lapso — the boletín of a
+ * student who joined mid-year. It replaces the calculation outright (no evaluations, no council points),
+ * works even if the lapso is blocked, and stays until it is removed. Audited.
+ */
+export const setTermGradeOverride = async (req: Request, res: Response) => {
+  const t = await sequelize.transaction();
+  try {
+    const sessionUser = (req.session as any).user;
+    if (!sessionUser) { await t.rollback(); return res.status(401).json({ message: 'No autorizado' }); }
+    if (!hasRole(sessionUser, ['Control de Estudios', 'Master'])) {
+      await t.rollback();
+      return res.status(403).json({ message: 'Solo Control de Estudios o Master pueden sobreescribir la nota de un lapso' });
+    }
+    const { inscriptionSubjectId, termId, score, reason } = req.body ?? {};
+    if (!Number.isInteger(Number(inscriptionSubjectId)) || !Number.isInteger(Number(termId)) || score === undefined || score === null || score === '') {
+      await t.rollback();
+      return res.status(400).json({ message: 'inscriptionSubjectId, termId y score son requeridos' });
+    }
+
+    const result = await TermGradeSyncService.setOverride(
+      { inscriptionSubjectId: Number(inscriptionSubjectId), termId: Number(termId), score: Number(score), userId: sessionUser.id },
+      { transaction: t },
+    );
+    await logGradeChange({
+      entityType: 'term_grade_override',
+      entityId: result.id,
+      previousScore: result.previousScore,
+      newScore: result.newScore,
+      // The statuses make sure the entry is written even when the typed grade equals the calculated one.
+      previousStatus: result.wasOverride ? 'override' : 'calculada',
+      newStatus: 'override',
+      gradeType: 'regular',
+      editedBy: sessionUser.id,
+      editorRole: hasRole(sessionUser, ['Control de Estudios']) ? 'control_estudios' : 'master',
+      reason: reason ? String(reason).slice(0, 500) : null,
+      metadata: { inscriptionSubjectId: Number(inscriptionSubjectId), termId: Number(termId), action: 'set' },
+    }, t);
+    await t.commit();
+    return res.json({ inscriptionSubjectId: Number(inscriptionSubjectId), termId: Number(termId), score: result.newScore, isOverride: true });
+  } catch (error: any) {
+    await t.rollback();
+    if (error instanceof TermOverrideError) return res.status(error.status).json({ message: error.message });
+    console.error('[setTermGradeOverride] Error:', error);
+    return res.status(500).json({ message: 'Error al sobreescribir la nota del lapso' });
+  }
+};
+
+/**
+ * DELETE /evaluation/term-grade-override?inscriptionSubjectId=&termId=
+ * Removes the override: the lapso grade is calculated again from evaluations and council points.
+ */
+export const clearTermGradeOverride = async (req: Request, res: Response) => {
+  const t = await sequelize.transaction();
+  try {
+    const sessionUser = (req.session as any).user;
+    if (!sessionUser) { await t.rollback(); return res.status(401).json({ message: 'No autorizado' }); }
+    if (!hasRole(sessionUser, ['Control de Estudios', 'Master'])) {
+      await t.rollback();
+      return res.status(403).json({ message: 'Solo Control de Estudios o Master pueden quitar el override de un lapso' });
+    }
+    const inscriptionSubjectId = Number(req.query.inscriptionSubjectId);
+    const termId = Number(req.query.termId);
+    if (!Number.isInteger(inscriptionSubjectId) || !Number.isInteger(termId)) {
+      await t.rollback();
+      return res.status(400).json({ message: 'inscriptionSubjectId y termId son requeridos' });
+    }
+
+    const result = await TermGradeSyncService.clearOverride({ inscriptionSubjectId, termId }, { transaction: t });
+    await logGradeChange({
+      entityType: 'term_grade_override',
+      entityId: result.id,
+      previousScore: result.previousScore,
+      newScore: result.newScore,
+      previousStatus: 'override',
+      newStatus: 'calculada',
+      gradeType: 'regular',
+      editedBy: sessionUser.id,
+      editorRole: hasRole(sessionUser, ['Control de Estudios']) ? 'control_estudios' : 'master',
+      metadata: { inscriptionSubjectId, termId, action: 'clear' },
+    }, t);
+    await t.commit();
+    return res.json({ inscriptionSubjectId, termId, score: result.newScore, isOverride: false });
+  } catch (error: any) {
+    await t.rollback();
+    if (error instanceof TermOverrideError) return res.status(error.status).json({ message: error.message });
+    console.error('[clearTermGradeOverride] Error:', error);
+    return res.status(500).json({ message: 'Error al quitar el override del lapso' });
+  }
 };
 
 export const getFinalGradesByPeriod = async (req: Request, res: Response) => {
@@ -2364,6 +2467,14 @@ export const exportGradesExcelOficial = async (req: Request, res: Response) => {
     }
     headerRow.height = 22;
 
+    // Lapso grades typed by hand by Control de Estudios replace the DEF the evaluations would give.
+    const typedLapso = termId
+      ? await TermGradeSyncService.loadOverrides(
+          (inscriptions as any[]).map(i => i.inscriptionSubjects?.[0]?.id).filter(Boolean),
+          { termId },
+        )
+      : new Map();
+
     // ── Filas de estudiantes (desde fila 9) ───────────────────
     const isFilled = filled !== 'false';
     const firstDataRow = 9;
@@ -2479,12 +2590,17 @@ export const exportGradesExcelOficial = async (req: Request, res: Response) => {
       // DEF column (light green)
       const defCell = row.getCell(defCol);
       if (isFilled && inscription) {
-        const finalGrade = roundFinalGrade(rowTotal);
+        const typedGrade = typedLapso.get(overrideKey(insSub?.id, termId as number));
+        const finalGrade = typedGrade ? typedGrade.score : roundFinalGrade(rowTotal);
         defCell.value = finalGrade;
         defCell.numFmt = '00';
         const hasAnyQualification = studentQuals.some((q: any) => evaluationPlans.some((plan: any) => q.evaluationPlanId === plan.id));
         const hasAbsentQualification = studentQuals.some((q: any) => evaluationPlans.some((plan: any) => q.evaluationPlanId === plan.id) && q.isAbsent);
-        if (!hasAnyQualification || hasAbsentQualification) {
+        if (typedGrade) {
+          // Typed by hand: the grade stands on its own, no evaluations needed
+          if (finalGrade >= 10) finalStats.approved += 1;
+          else finalStats.failed += 1;
+        } else if (!hasAnyQualification || hasAbsentQualification) {
           finalStats.absent += 1;
           finalStats.failed += 1;
         }
@@ -2837,6 +2953,14 @@ export const exportGradesExcel = async (req: Request, res: Response) => {
       totalFormulaParts.push(`${colLetter}{row}*${pct}`);
     });
 
+    // Lapso grades typed by hand by Control de Estudios replace the total the evaluations would give.
+    const typedLapso = termId
+      ? await TermGradeSyncService.loadOverrides(
+          (inscriptions as any[]).map(i => i.inscriptionSubjects?.[0]?.id).filter(Boolean),
+          { termId },
+        )
+      : new Map();
+
     inscriptions.forEach((inscription: any) => {
       const row = sheet.getRow(rowNum);
       row.getCell(1).value = inscription.student?.document || '';
@@ -2866,7 +2990,10 @@ export const exportGradesExcel = async (req: Request, res: Response) => {
 
       const totalCell = row.getCell(colNum);
       const formula = totalFormulaParts.map(p => p.replace('{row}', String(rowNum))).join('+');
-      if (isFilled) {
+      const typedGrade = typedLapso.get(overrideKey(insSub?.id, termId as number));
+      if (isFilled && typedGrade) {
+        totalCell.value = typedGrade.score;
+      } else if (isFilled) {
         totalCell.value = { formula, result: Math.round(rowTotal * 100) / 100 } as any;
       } else {
         totalCell.value = { formula } as any;

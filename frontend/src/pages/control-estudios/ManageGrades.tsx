@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Card, Tabs, Table, Button, message, Tag, Typography, Alert, Empty, Spin, Space, Dropdown, Modal, Descriptions, Input, Select, Tooltip, Checkbox } from 'antd';
-import { BookOutlined, ArrowLeftOutlined, DownloadOutlined, FilePdfOutlined, EditOutlined, DeleteOutlined, PlusOutlined, HistoryOutlined, CopyOutlined, ClockCircleOutlined } from '@ant-design/icons';
+import { Card, Tabs, Table, Button, message, Tag, Typography, Alert, Empty, Spin, Space, Dropdown, Modal, Descriptions, Input, InputNumber, Select, Tooltip, Checkbox } from 'antd';
+import { BookOutlined, ArrowLeftOutlined, DownloadOutlined, FilePdfOutlined, EditOutlined, DeleteOutlined, PlusOutlined, HistoryOutlined, CopyOutlined, ClockCircleOutlined, LockOutlined, UndoOutlined } from '@ant-design/icons';
 import api from '@/services/api';
 import { useSchool } from '@/context/SchoolContext';
+import { useAuth } from '@/context/AuthContext';
 import dayjs from 'dayjs';
 import { compareNominaStudents } from '@/utils/studentSort';
 import EvaluationPlanPDFModal from '@/components/pdf/EvaluationPlanPDFModal';
@@ -158,11 +159,19 @@ interface StudentEnrollment {
     sectionId?: number | null;
     subjectId?: number | null;
     qualifications: Qualification[];
+    /** Lapso grade typed by hand by Control de Estudios: it replaces the total computed from the evaluations. */
+    termOverride?: { score: number; overriddenAt?: string | null } | null;
   }>;
 }
 
 const ManageGrades: React.FC = () => {
   const { viewPeriod } = useSchool();
+  const { user } = useAuth();
+  // Only Control de Estudios (and Master) can type the lapso grade of a student by hand.
+  const canOverrideTotal = !!user?.roles?.some(r => r === 'Control de Estudios' || r === 'Master');
+  const [overrideModal, setOverrideModal] = useState<{ open: boolean; enrollment?: StudentEnrollment; inscriptionSubjectId?: number; current?: number | null; value: number | null; reason: string; saving: boolean }>({
+    open: false, value: null, reason: '', saving: false,
+  });
   const [loading, setLoading] = useState(false);
   const [allAssignments, setAllAssignments] = useState<Assignment[]>([]);
   const [selectedAssignment, setSelectedAssignment] = useState<Assignment | null>(null);
@@ -752,6 +761,57 @@ const ManageGrades: React.FC = () => {
     }
   };
 
+  // ── Lapso grade override (Control de Estudios) ──
+  const openOverrideModal = (enrollment: StudentEnrollment, computedTotal: number) => {
+    const insSub = enrollment.inscriptionSubjects?.[0];
+    if (!insSub) return;
+    setOverrideModal({
+      open: true, enrollment, inscriptionSubjectId: insSub.id,
+      current: insSub.termOverride?.score ?? null,
+      value: insSub.termOverride?.score ?? (Math.round(computedTotal) || null),
+      reason: '', saving: false,
+    });
+  };
+
+  const saveOverride = async () => {
+    if (!overrideModal.inscriptionSubjectId || !selectedTerm || overrideModal.value == null) return;
+    setOverrideModal(prev => ({ ...prev, saving: true }));
+    try {
+      await api.put('/evaluation/term-grade-override', {
+        inscriptionSubjectId: overrideModal.inscriptionSubjectId,
+        termId: selectedTerm,
+        score: overrideModal.value,
+        reason: overrideModal.reason.trim() || undefined,
+      });
+      message.success('Nota del lapso sobreescrita');
+      setOverrideModal({ open: false, value: null, reason: '', saving: false });
+      fetchPlanAndStudents();
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Error al sobreescribir la nota');
+      setOverrideModal(prev => ({ ...prev, saving: false }));
+    }
+  };
+
+  const clearOverride = (enrollment: StudentEnrollment) => {
+    const insSub = enrollment.inscriptionSubjects?.[0];
+    if (!insSub || !selectedTerm) return;
+    Modal.confirm({
+      title: 'Quitar el override de la nota',
+      content: `La nota de ${enrollment.student?.lastName}, ${enrollment.student?.firstName} volverá a calcularse con sus evaluaciones y los puntos de consejo de este lapso.`,
+      okText: 'Quitar override',
+      cancelText: 'Cancelar',
+      onOk: async () => {
+        try {
+          await api.delete('/evaluation/term-grade-override', { params: { inscriptionSubjectId: insSub.id, termId: selectedTerm } });
+          message.success('Override quitado: la nota se recalculó');
+          fetchPlanAndStudents();
+        } catch (err: any) {
+          message.error(err?.response?.data?.message || 'Error al quitar el override');
+        }
+      },
+    });
+  };
+
   const handleSelectAssignment = (assignment: Assignment) => {
     setSelectedAssignment(assignment);
     setActiveTab('1');
@@ -1061,6 +1121,11 @@ const ManageGrades: React.FC = () => {
           z-index: 1;
         }
         .grading-absent input { opacity: 0; }
+        /* Lapso grade typed by hand: the evaluations are struck out and hatched — they do not count */
+        .grading-overridden { background-image: repeating-linear-gradient(135deg, rgba(180, 83, 9, 0.14) 0 4px, transparent 4px 9px); }
+        .grading-overridden input, .grading-overridden .ant-input-number-input {
+          text-decoration: line-through; text-decoration-thickness: 2px; text-decoration-color: #b45309; opacity: 0.55;
+        }
         .grading-table-container::-webkit-scrollbar { height: 8px; width: 8px; }
         .grading-table-container::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.18); border-radius: 4px; }
       `}</style>
@@ -1460,6 +1525,11 @@ const ManageGrades: React.FC = () => {
                               });
                               // Minimum final grade is 01 — even if all evaluations are 0/absent
                               if (hasAnyScore && rowTotal < 1) rowTotal = 1;
+                              // A lapso grade typed by hand replaces the whole calculation
+                              const termOverride = insSub?.termOverride ?? null;
+                              const isOverridden = termOverride != null;
+                              const computedTotal = rowTotal;
+                              if (isOverridden) rowTotal = termOverride!.score;
 
                               return (
                                 <tr key={enrollment.id} className="grading-row">
@@ -1487,7 +1557,7 @@ const ManageGrades: React.FC = () => {
 
                                     return (
                                       <React.Fragment key={item.id}>
-                                      <td key={`${item.id}-a`} className={`grading-cell${isAbsent && !isNpEditing ? ' grading-absent' : ''}`} style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', borderLeft: colIndex > 0 ? '2px solid color-mix(in srgb, var(--color-text-main) 35%, transparent)' : undefined, textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px', cursor: 'context-menu' }}
+                                      <td key={`${item.id}-a`} className={`grading-cell${isAbsent && !isNpEditing ? ' grading-absent' : ''}${isOverridden ? ' grading-overridden' : ''}`} style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', borderLeft: colIndex > 0 ? '2px solid color-mix(in srgb, var(--color-text-main) 35%, transparent)' : undefined, textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px', cursor: 'context-menu' }}
                                         title="Click derecho: opciones de la nota"
                                         onClick={() => {
                                           if (isAbsent && !isNpEditing && !isSelectedTermBlocked) {
@@ -1666,7 +1736,7 @@ const ManageGrades: React.FC = () => {
                                         </Dropdown>
                                       </td>
                                       {hasRemedial && (
-                                        <td key={`${item.id}-b`} className="grading-cell remedial-cell" style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px' }}
+                                        <td key={`${item.id}-b`} className={`grading-cell remedial-cell${isOverridden ? ' grading-overridden' : ''}`} style={{ padding: '2px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', width: '50px' }}
                                           onContextMenu={(e) => e.preventDefault()}
                                         >
                                           <Tooltip
@@ -1773,10 +1843,43 @@ const ManageGrades: React.FC = () => {
                                       </React.Fragment>
                                     );
                                   })}
-                                  <td style={{ padding: '2px 4px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', fontWeight: 700, fontSize: 12 }}>
-                                    <Tag color={Math.round(rowTotal) >= passingGrade ? 'green' : 'red'} style={{ margin: 0 }}>
-                                      {padGrade(rowTotal)}
-                                    </Tag>
+                                  <td
+                                    style={{
+                                      padding: '2px 4px', border: isOverridden ? '2px solid #b45309' : '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'center',
+                                      background: isOverridden ? '#fffbeb' : (rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))'),
+                                      fontWeight: 700, fontSize: 12, cursor: canOverrideTotal ? 'context-menu' : undefined,
+                                    }}
+                                    title={isOverridden
+                                      ? `Nota colocada manualmente por Control de Estudios${termOverride!.overriddenAt ? ` el ${dayjs(termOverride!.overriddenAt).format('DD/MM/YYYY')}` : ''}. Las evaluaciones de este lapso no cuentan.${canOverrideTotal ? ' Clic derecho: cambiar o quitar.' : ''}`
+                                      : (canOverrideTotal ? 'Clic derecho: sobreescribir la nota final del lapso' : undefined)}
+                                  >
+                                    <Dropdown
+                                      disabled={!canOverrideTotal}
+                                      trigger={['contextMenu']}
+                                      menu={{
+                                        items: [
+                                          {
+                                            key: 'override',
+                                            icon: <LockOutlined />,
+                                            label: isOverridden ? 'Cambiar la nota del lapso…' : 'Sobreescribir la nota del lapso…',
+                                            onClick: () => openOverrideModal(enrollment, computedTotal),
+                                          },
+                                          ...(isOverridden ? [{
+                                            key: 'clear-override',
+                                            icon: <UndoOutlined />,
+                                            label: 'Quitar override (volver al cálculo)',
+                                            onClick: () => clearOverride(enrollment),
+                                          }] : []),
+                                        ],
+                                      }}
+                                    >
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                        {isOverridden && <LockOutlined style={{ fontSize: 11, color: '#b45309' }} />}
+                                        <Tag color={Math.round(rowTotal) >= passingGrade ? 'green' : 'red'} style={{ margin: 0, outline: isOverridden ? '1px dashed #b45309' : undefined, outlineOffset: 1 }}>
+                                          {padGrade(rowTotal)}
+                                        </Tag>
+                                      </div>
+                                    </Dropdown>
                                   </td>
                                 </tr>
                               );
@@ -1992,6 +2095,47 @@ const ManageGrades: React.FC = () => {
             ]}
           />
         )}
+      </Modal>
+
+      <Modal
+        rootClassName="ce-responsive-modal"
+        title="Sobreescribir la nota del lapso"
+        open={overrideModal.open}
+        onCancel={() => setOverrideModal({ open: false, value: null, reason: '', saving: false })}
+        onOk={saveOverride}
+        confirmLoading={overrideModal.saving}
+        okText="Aplicar nota"
+        cancelText="Cancelar"
+        okButtonProps={{ disabled: overrideModal.value == null || overrideModal.saving }}
+      >
+        <p style={{ marginBottom: 8 }}>
+          Nota final de <strong>{formatSubjectName(selectedAssignment?.periodGradeSubject?.subject?.name || "")}</strong> en este lapso para{' '}
+          <strong>{overrideModal.enrollment?.student?.lastName}, {overrideModal.enrollment?.student?.firstName}</strong>.
+        </p>
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="La nota que escribas reemplaza el cálculo: no se usan evaluaciones ni puntos de consejo. Sirve, por ejemplo, para el boletín de un estudiante que ingresó a mitad de año. Se registra en la auditoría."
+        />
+        <InputNumber
+          autoFocus
+          min={1}
+          max={maxGrade}
+          precision={0}
+          value={overrideModal.value}
+          onChange={(v) => setOverrideModal(prev => ({ ...prev, value: v == null ? null : Number(v) }))}
+          style={{ width: 120, marginBottom: 12 }}
+          addonAfter={`/ ${maxGrade}`}
+        />
+        <Input.TextArea
+          rows={2}
+          value={overrideModal.reason}
+          onChange={(e) => setOverrideModal(prev => ({ ...prev, reason: e.target.value }))}
+          placeholder="Motivo (opcional): p. ej. boletín del plantel anterior"
+          maxLength={500}
+          showCount
+        />
       </Modal>
 
       <Modal

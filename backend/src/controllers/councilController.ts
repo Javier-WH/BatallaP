@@ -16,7 +16,7 @@ import {
   Setting,
   SchoolPeriod
 } from '@/models/index';
-import { TermGradeSyncService } from '@/services/termGradeSyncService';
+import { TermGradeSyncService, overrideKey } from '@/services/termGradeSyncService';
 import { MIN_FINAL_GRADE } from '@/services/gradeEvaluationService';
 import {
   getSubjectOrderMap,
@@ -145,6 +145,12 @@ export const getCouncilData = async (req: Request, res: Response) => {
     // Terms before the selected one (previous terms)
     const previousTerms = allTerms.filter((t: any) => t.order < term.order);
 
+    // Lapso grades typed by hand (boletín of a mid-year transfer) replace the calculation outright:
+    // no evaluations and no council points apply to them, so the council shows them as fixed.
+    const termOverrides = await TermGradeSyncService.loadOverrides(
+      inscriptions.flatMap((ins: any) => (ins.inscriptionSubjects || []).map((is: any) => is.id)),
+    );
+
     // Map data for frontend.
     // Council is per-term, so we resolve the active group subject for THIS term.
     const result = await Promise.all(inscriptions.map(async ins => {
@@ -162,6 +168,8 @@ export const getCouncilData = async (req: Request, res: Response) => {
 
         // Calculate a base grade from one specific InscriptionSubject and term.
         const calculateTermBaseGrade = (subject: any, termId: number): number => {
+          const override = termOverrides.get(overrideKey(subject?.id, termId));
+          if (override) return override.score;
           return (subject?.qualifications || [])
             .filter((q: any) => q.evaluationPlan?.termId === termId)
             .reduce((acc: number, q: any) => {
@@ -175,7 +183,8 @@ export const getCouncilData = async (req: Request, res: Response) => {
         };
 
         const currentTermGrade = calculateTermBaseGrade(is, Number(termId));
-        const currentTermPoints = allCouncilPoints.find((cp: any) => cp.termId === Number(termId));
+        const currentTermOverride = termOverrides.has(overrideKey(is.id, Number(termId)));
+        const currentTermPoints = currentTermOverride ? undefined : allCouncilPoints.find((cp: any) => cp.termId === Number(termId));
         const otherTermsPoints = allCouncilPoints.filter((cp: any) => cp.termId !== Number(termId) && cp.points > 0);
 
         // Resolve the active subject independently for every previous term.
@@ -187,7 +196,8 @@ export const getCouncilData = async (req: Request, res: Response) => {
             : subjectsForTerm.find((candidate: any) => candidate.subjectId === is.subjectId);
           const subjectForTerm = previousSubject || is;
           const ptBaseGrade = calculateTermBaseGrade(subjectForTerm, pt.id);
-          const ptCouncilPoint = (subjectForTerm.councilPoints || []).find((cp: any) => cp.termId === pt.id);
+          const ptOverridden = termOverrides.has(overrideKey(subjectForTerm.id, pt.id));
+          const ptCouncilPoint = ptOverridden ? undefined : (subjectForTerm.councilPoints || []).find((cp: any) => cp.termId === pt.id);
           const ptPoints = ptCouncilPoint?.points || 0;
           const ptFinalGrade = Math.max(MIN_FINAL_GRADE, Math.round((ptBaseGrade + ptPoints) * 100) / 100);
           return {
@@ -196,7 +206,8 @@ export const getCouncilData = async (req: Request, res: Response) => {
             termOrder: pt.order,
             baseGrade: Math.max(MIN_FINAL_GRADE, Math.round(ptBaseGrade * 100) / 100),
             councilPoints: ptPoints,
-            finalGrade: ptFinalGrade
+            finalGrade: ptFinalGrade,
+            overridden: ptOverridden
           };
         }));
 
@@ -212,6 +223,8 @@ export const getCouncilData = async (req: Request, res: Response) => {
           inscriptionSubjectId: is.id,
           points: currentTermPoints?.points || 0,
           councilPointId: currentTermPoints?.id,
+          // The lapso grade was typed by Control de Estudios: shown fixed, council points are not allowed on it.
+          termOverride: currentTermOverride,
           grade: Math.max(MIN_FINAL_GRADE, Math.round(currentTermGrade * 100) / 100),
           includeInAverage: includeInAverageMap.get(is.subjectId) ?? true,
           hasOtherTermsPoints: otherTermsPoints.length > 0,
@@ -284,6 +297,13 @@ export const saveCouncilPoint = async (req: Request, res: Response) => {
       }
     }
 
+    // A lapso grade typed by hand is final: council points cannot be added on top of it.
+    const overridden = await TermGradeSyncService.loadOverrides([Number(inscriptionSubjectId)], { termId: Number(termId), transaction: t });
+    if (overridden.size > 0) {
+      await t.rollback();
+      return res.status(409).json({ message: 'La nota de este lapso fue colocada manualmente por Control de Estudios: no admite puntos de consejo' });
+    }
+
     const [point, created] = await CouncilPoint.findOrCreate({
       where: { inscriptionSubjectId, termId },
       defaults: { inscriptionSubjectId, termId, points },
@@ -309,7 +329,26 @@ export const saveCouncilPoint = async (req: Request, res: Response) => {
 export const bulkSaveCouncilPoints = async (req: Request, res: Response) => {
   const t = await sequelize.transaction();
   try {
-    const { updates } = req.body; // Array of { inscriptionSubjectId, termId, points }
+    let { updates } = req.body; // Array of { inscriptionSubjectId, termId, points }
+
+    // A lapso grade typed by hand is final: it takes no council points. The grid sends every cell, so rows
+    // for those grades (always 0) are dropped; real points aimed at them are rejected instead of lost silently.
+    const overriddenCells = new Set<string>();
+    for (const termId of [...new Set<number>((updates || []).map((u: any) => Number(u.termId)))]) {
+      const typed = await TermGradeSyncService.loadOverrides(
+        updates.filter((u: any) => Number(u.termId) === termId).map((u: any) => Number(u.inscriptionSubjectId)),
+        { termId, transaction: t },
+      );
+      typed.forEach((_v, key) => overriddenCells.add(key));
+    }
+    if (overriddenCells.size > 0) {
+      const isOverridden = (u: any) => overriddenCells.has(overrideKey(Number(u.inscriptionSubjectId), Number(u.termId)));
+      if (updates.some((u: any) => isOverridden(u) && Number(u.points) > 0)) {
+        await t.rollback();
+        return res.status(409).json({ message: 'Algunas notas del lapso fueron colocadas manualmente por Control de Estudios y no admiten puntos de consejo', count: overriddenCells.size });
+      }
+      updates = updates.filter((u: any) => !isOverridden(u));
+    }
 
     // Fetch limits from settings
     const [totalLimitSetting, perSubjectLimitSetting] = await Promise.all([

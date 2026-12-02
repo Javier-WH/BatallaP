@@ -7,7 +7,8 @@ export type GradeChangeEntityType =
   | 'subject_final_grade'
   | 'historical_grade'
   | 'inscription_subject_revision'
-  | 'pending_subject_encounter';
+  | 'pending_subject_encounter'
+  | 'term_grade_override';
 
 interface GradeChangeLogAttributes {
   id: number;
@@ -65,6 +66,7 @@ GradeChangeLog.init(
         'historical_grade',
         'inscription_subject_revision',
         'pending_subject_encounter',
+        'term_grade_override',
       ),
       allowNull: false,
       comment: 'Type of grade entity that was modified',

@@ -151,7 +151,9 @@ Ver [`flows/enrollment.md`](./flows/enrollment.md).
 | POST | `/plan` | Crear ítem. |
 | PUT | `/plan/:id` | Editar ítem. |
 | DELETE | `/plan/:id` | Eliminar ítem. |
-| GET | `/students/:assignmentId` | Estudiantes de la asignación. |
+| GET | `/students/:assignmentId` | Estudiantes de la asignación (`?termId=`). Cada `inscriptionSubjects[]` trae `termOverride: { score, overriddenAt } \| null` cuando la nota del lapso fue colocada a mano. |
+| PUT | `/term-grade-override` | **Override de la nota final de un lapso** (Control de Estudios y Master). Body `{ inscriptionSubjectId, termId, score, reason? }`. Para estudiantes que ingresan a mitad de año con el boletín de otro plantel: la nota escrita **reemplaza el cálculo** (sin evaluaciones ni puntos de consejo), funciona aunque el lapso esté bloqueado y alimenta definitivas, boletines y planillas porque vive en `SubjectTermGrade`. `score` entero entre 1 y `max_grade`. 400 si el período está cerrado o el lapso no es del período de la inscripción. Queda en la auditoría (`entityType: term_grade_override`). |
+| DELETE | `/term-grade-override?inscriptionSubjectId=&termId=` | Quita el override y recalcula el lapso desde evaluaciones y puntos de consejo (Control de Estudios y Master). 404 si no había override. |
 | GET | `/qualifications/:inscriptionSubjectId` | Notas de un estudiante en una materia. |
 | POST | `/qualifications` | Guardar/actualizar nota. |
 | GET | `/student-record/:personId` | Expediente académico completo. |

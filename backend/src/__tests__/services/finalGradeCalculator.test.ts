@@ -1,4 +1,5 @@
 import { FinalGradeCalculator } from '@/services/finalGradeCalculator';
+import { TermGradeSyncService } from '@/services/termGradeSyncService';
 import {
   EvaluationPlan,
   Qualification,
@@ -67,6 +68,42 @@ const createQualification = async (
 };
 
 describe('FinalGradeCalculator', () => {
+  describe('lapso con override (nota colocada a mano)', () => {
+    // Transferred mid-year: lapso 1 comes from the old school's boletín (17), lapso 2 is graded here (13)
+    const setupTransfer = async (username: string) => {
+      const base = await setupInscriptionWithSubject(username);
+      await createQualification(base.insSub.id, base.structure.periodGradeSubject.id, base.structure.section.id, base.term2.id, 13, 100);
+      await createQualification(base.insSub.id, base.structure.periodGradeSubject.id, base.structure.section.id, base.term1.id, 4, 100);
+      await SubjectTermGrade.create({
+        inscriptionSubjectId: base.insSub.id, termId: base.term1.id, score: 17, isOverride: true, overriddenBy: base.person.id, overriddenAt: new Date(),
+      });
+      return base;
+    };
+
+    it('vista previa (sin persistir): el lapso overrideado gana sobre sus evaluaciones', async () => {
+      const { inscription } = await setupTransfer('fgcov1');
+      const result = await FinalGradeCalculator.calculateForInscription(inscription.id, { persist: false });
+      expect(result.subjectResults[0].finalScore).toBe(15); // (17 + 13) / 2, not (4 + 13) / 2
+      expect(result.subjectResults[0].status).toBe('aprobada');
+    });
+
+    it('persistiendo: el sync respeta el override y la definitiva sale de él', async () => {
+      const { inscription, insSub, term1 } = await setupTransfer('fgcov2');
+      const result = await FinalGradeCalculator.calculateForInscription(inscription.id);
+      expect(result.subjectResults[0].finalScore).toBe(15);
+      const row = await SubjectTermGrade.findOne({ where: { inscriptionSubjectId: insSub.id, termId: term1.id } });
+      expect(Number(row!.score)).toBe(17);
+      expect(row!.isOverride).toBe(true);
+    });
+
+    it('al quitar el override vuelve el cálculo normal por evaluaciones', async () => {
+      const { inscription, insSub, term1 } = await setupTransfer('fgcov3');
+      await TermGradeSyncService.clearOverride({ inscriptionSubjectId: insSub.id, termId: term1.id });
+      const result = await FinalGradeCalculator.calculateForInscription(inscription.id, { persist: false });
+      expect(result.subjectResults[0].finalScore).toBe(9); // (4 + 13) / 2 = 8.5 → 9
+    });
+  });
+
   describe('calculateForInscription', () => {
     it('estudiante con todas las evaluaciones ≥10 → aprobada', async () => {
       const { structure, term1, term2, inscription, insSub } = await setupInscriptionWithSubject('fgc1');

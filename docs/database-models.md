@@ -60,6 +60,7 @@
 |--------|-------------|
 | `EvaluationPlan` | Ítem del plan de evaluación de un `PeriodGradeSubject` en un `Term` (% + descripción + fecha). |
 | `Qualification` | Nota de un `InscriptionSubject` para un ítem de `EvaluationPlan`. |
+| `SubjectTermGrade` | Nota por lapso de una materia del estudiante (fuente de verdad de boletines/definitivas), única por (`inscriptionSubjectId`, `termId`). Se recalcula desde evaluaciones + puntos de consejo salvo cuando `isOverride = true`: Control de Estudios la escribió a mano (`overriddenBy` = users.id, `overriddenAt`) y el sync **nunca** la toca; los puntos de consejo no aplican sobre ella. |
 | `SubjectFinalGrade` | Nota final de la materia (calculada y/o ajustada), vinculada a `InscriptionSubject` y `Plantel`. `gradeType` puede ser `regular`, `revision`, `materia_pendiente`, `revision_materia_pendiente`, `transferencia` o `equivalencia`. Las externas (`transferencia`/`equivalencia`) guardan `plantelId` de la institución emisora y `calculatedAt` = fecha del documento original. |
 | `CouncilPoint` | Punto discutido en el consejo de curso para un `InscriptionSubject` en un `Term`. |
 | `CouncilChecklist` | Checklist por período/grado/sección/lapso para control de consejo de curso. |

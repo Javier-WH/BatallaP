@@ -92,7 +92,7 @@ export interface GradeEditAudit {
 
 export interface GradeChangeLogEntry {
   id: number;
-  entityType: 'qualification' | 'subject_final_grade' | 'historical_grade' | 'inscription_subject_revision' | 'pending_subject_encounter';
+  entityType: 'qualification' | 'subject_final_grade' | 'historical_grade' | 'inscription_subject_revision' | 'pending_subject_encounter' | 'term_grade_override';
   entityId: number;
   previousScore: number | null;
   newScore: number | null;

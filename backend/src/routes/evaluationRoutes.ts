@@ -23,7 +23,9 @@ import {
   getPendingQualificationEditRequests,
   getPendingQualificationEditRequestCount,
   reviewQualificationEditRequest,
-  resetQualificationTimer
+  resetQualificationTimer,
+  setTermGradeOverride,
+  clearTermGradeOverride
 } from '@/controllers/evaluationController';
 
 const router = Router();
@@ -54,5 +56,9 @@ router.get('/grade-edit-requests/pending', getPendingQualificationEditRequests);
 router.get('/grade-edit-requests/pending/count', getPendingQualificationEditRequestCount);
 router.put('/grade-edit-request/:id/review', reviewQualificationEditRequest);
 router.post('/reset-timer', resetQualificationTimer);
+
+// Lapso grade override (Control de Estudios / Master): typed grade replaces the calculation
+router.put('/term-grade-override', setTermGradeOverride);
+router.delete('/term-grade-override', clearTermGradeOverride);
 
 export default router;
