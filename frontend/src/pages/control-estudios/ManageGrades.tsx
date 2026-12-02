@@ -161,6 +161,8 @@ interface StudentEnrollment {
     qualifications: Qualification[];
     /** Lapso grade typed by hand by Control de Estudios: it replaces the total computed from the evaluations. */
     termOverride?: { score: number; overriddenAt?: string | null } | null;
+    /** Enrolled but not taken (repeater who already passed it): his grades here are ignored by averages. */
+    notTaken?: boolean;
   }>;
 }
 
@@ -1541,6 +1543,11 @@ const ManageGrades: React.FC = () => {
                                   </td>
                                   <td className="ce-mobile-sticky-student" style={{ padding: '2px 6px', border: '1px solid rgba(15, 23, 42, 0.08)', textAlign: 'left', background: rowIndex % 2 === 0 ? 'var(--color-content-bg)' : 'color-mix(in srgb, var(--color-text-main) 2%, var(--color-content-bg))', fontSize: 12 }}>
                                     {enrollment.student?.lastName}, {enrollment.student?.firstName}
+                                    {insSub?.notTaken && (
+                                      <Tooltip title="No cursa esta materia (ya la aprobó): sus notas aquí se conservan pero no cuentan para promedio ni aprobación">
+                                        <Tag color="gold" style={{ marginLeft: 4, marginRight: 0, fontSize: 10 }}>No cursada</Tag>
+                                      </Tooltip>
+                                    )}
                                     {enrollment.withdrawnAt && (
                                       <Tag color="orange" style={{ marginLeft: 4, marginRight: 0, fontSize: 10 }}>Retirado</Tag>
                                     )}

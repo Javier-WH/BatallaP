@@ -8,6 +8,7 @@ import {
   deleteInscription,
   addSubjectToInscription,
   removeSubjectFromInscription,
+  setSubjectNotTaken,
   registerAndEnroll,
   quickRegister,
   getGroupSubjectChoices,
@@ -34,6 +35,7 @@ router.delete('/:id', deleteInscription);
 // Sub-resource for subjects (manual management)
 router.post('/:id/subjects', addSubjectToInscription);
 router.delete('/:id/subjects/:subjectId', removeSubjectFromInscription);
+router.put('/:id/subjects/:subjectId/not-taken', setSubjectNotTaken);
 
 // Per-term group subject choices (backfill + validation)
 router.get('/:id/group-choices', getGroupSubjectChoices);

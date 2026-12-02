@@ -466,6 +466,12 @@ export class PeriodClosureExecutor {
           // InscriptionSubject row on demand). Enrolling all of them here
           // would make every student appear in every group subject's roster.
           if (targetPeriodGrade.subjects && targetPeriodGrade.subjects.length > 0) {
+            // A repeater re-enrolls in EVERY subject (the roster numbering must stay equal across subjects)
+            // but only retakes the ones he failed: those he already passed start flagged "no cursada".
+            // "No Reparable" subjects are always retaken. The user can still flip any flag by hand.
+            const passedSubjectIds = isRepeating && targetGradeId === inscription.gradeId
+              ? new Set(summary.subjectResults.filter(r => r.status === 'aprobada').map(r => r.subjectId))
+              : new Set<number>();
             const regularSubjects = targetPeriodGrade.subjects
               .filter((s: any) => s.subjectGroupId == null)
               .map((s: any) => ({
@@ -473,7 +479,8 @@ export class PeriodClosureExecutor {
                 subjectId: s.id,
                 schoolPeriodId: nextPeriod.id,
                 gradeId: targetGradeId,
-                sectionId: finalSectionId
+                sectionId: finalSectionId,
+                notTaken: passedSubjectIds.has(s.id) && !s.PeriodGradeSubject?.notRepairable,
               }));
 
             if (regularSubjects.length > 0) {

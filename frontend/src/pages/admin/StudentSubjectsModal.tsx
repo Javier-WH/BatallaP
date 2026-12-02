@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, List, Button, Tag, Typography, message, Space, Divider, Spin, Empty, Select, Alert } from 'antd';
+import { Modal, List, Button, Tag, Typography, message, Space, Divider, Spin, Empty, Select, Alert, Checkbox, Tooltip } from 'antd';
 import { PlusOutlined, DeleteOutlined, BookOutlined } from '@ant-design/icons';
 import api from '@/services/api';
 
@@ -15,6 +15,10 @@ interface Subject {
   };
   isPendingSubject?: boolean;
   actualInscriptionId?: number;
+  /** The student is enrolled but does not take it (e.g. a repeater who already passed it). */
+  notTaken?: boolean;
+  /** "No Reparable" subjects are always retaken, so they can never be flagged as not taken. */
+  notRepairable?: boolean;
 }
 
 
@@ -220,6 +224,18 @@ const StudentSubjectsModal: React.FC<Props> = ({
     }
   };
 
+  const handleToggleNotTaken = async (subject: Subject, notTaken: boolean) => {
+    const targetId = subject.actualInscriptionId || inscriptionId;
+    if (!targetId) return;
+    try {
+      await api.put(`/inscriptions/${targetId}/subjects/${subject.id}/not-taken`, { notTaken });
+      message.success(notTaken ? 'Materia marcada como no cursada' : 'Materia marcada como cursada');
+      fetchData();
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Error al actualizar la materia');
+    }
+  };
+
   const handleRemoveSubject = async (subjectId: number, targetInscriptionId?: number) => {
     const targetId = targetInscriptionId || inscriptionId;
     if (!targetId) return;
@@ -237,6 +253,22 @@ const StudentSubjectsModal: React.FC<Props> = ({
   const renderSubjectItem = (subject: Subject, isEnrolled: boolean) => (
     <List.Item
       actions={[
+        ...(isEnrolled && !subject.isPendingSubject ? [(
+          <Tooltip
+            key="not-taken"
+            title={subject.notRepairable
+              ? 'Materia "No Reparable": el estudiante siempre debe cursarla'
+              : 'Sigue inscrito (la numeración de la lista no cambia) pero no cursa esta materia: no cuenta para promedio ni aprobación, y sale como N en planillas y actas. Sus notas se conservan.'}
+          >
+            <Checkbox
+              checked={!!subject.notTaken}
+              disabled={!!subject.notRepairable}
+              onChange={(e) => handleToggleNotTaken(subject, e.target.checked)}
+            >
+              No cursada
+            </Checkbox>
+          </Tooltip>
+        )] : []),
         isEnrolled ? (
           <Button
             danger
@@ -267,6 +299,9 @@ const StudentSubjectsModal: React.FC<Props> = ({
             )}
             {subject.isPendingSubject && (
               <Tag color="red">Materia Pendiente</Tag>
+            )}
+            {subject.notTaken && (
+              <Tag color="gold">No cursada</Tag>
             )}
           </Space>
         }

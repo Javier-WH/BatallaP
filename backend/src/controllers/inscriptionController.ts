@@ -4,6 +4,7 @@ import { Inscription, Person, Role, Subject, PeriodGrade, PeriodGradeSection, In
 import { changeGroupSubjectFromTerm, setGroupSubjectForTerm as setGroupSubjectForTermSvc } from '@/services/groupSubjectChoiceService';
 import {
   getSubjectOrderMapByGradeAndPeriod,
+  getSubjectNotRepairableMapByGradeAndPeriod,
   sortSubjectsByOrder,
 } from '@/services/subjectOrderService';
 import sequelize from '../config/database';
@@ -1274,7 +1275,7 @@ export const getInscriptionById = async (req: Request, res: Response) => {
         { model: SchoolPeriod, as: 'period' },
         { model: Grade, as: 'grade' },
         { model: Section, as: 'section' },
-        { model: Subject, as: 'subjects', through: { attributes: [] } }
+        { model: Subject, as: 'subjects', through: { attributes: ['notTaken'] } }
       ]
     });
     if (!inscription) return res.status(404).json({ error: 'Inscripción no encontrada' });
@@ -1282,6 +1283,12 @@ export const getInscriptionById = async (req: Request, res: Response) => {
     // Apply canonical subject order
     const json = inscription.toJSON() as any;
     if (Array.isArray(json.subjects) && json.subjects.length) {
+      // "No cursada" state per subject + which subjects can never be flagged (No Reparable always get retaken)
+      const notRepairable = await getNotRepairableSubjectIds(json.schoolPeriodId, json.gradeId);
+      json.subjects = json.subjects.map((s: any) => {
+        const { InscriptionSubject: join, ...rest } = s;
+        return { ...rest, notTaken: !!join?.notTaken, notRepairable: notRepairable.has(s.id) };
+      });
       const orderMap = await getSubjectOrderMapByGradeAndPeriod(json.gradeId, json.schoolPeriodId);
       json.subjects = sortSubjectsByOrder(
         json.subjects,
@@ -1756,6 +1763,45 @@ export const addSubjectToInscription = async (req: Request, res: Response) => {
     res.json({ message: 'Materia agregada a la inscripción' });
   } catch (error: any) {
     res.status(500).json({ error: 'Error agregando materia', details: error.message });
+  }
+};
+
+/** Subjects of a grade flagged "No Reparable" in the period: they are always retaken, so never "no cursada". */
+export const getNotRepairableSubjectIds = async (schoolPeriodId: number, gradeId: number): Promise<Set<number>> => {
+  const map = await getSubjectNotRepairableMapByGradeAndPeriod(gradeId, schoolPeriodId);
+  return new Set([...map.entries()].filter(([, flagged]) => flagged).map(([subjectId]) => subjectId));
+};
+
+/**
+ * PUT /inscriptions/:id/subjects/:subjectId/not-taken   body { notTaken: boolean }
+ * Flags (or unflags) a subject as "no cursada" for this student. Grades already loaded are kept — the
+ * services that compute averages and approval just ignore them while the flag is on.
+ * Subjects flagged "No Reparable" cannot be flagged: a repeater always retakes them.
+ */
+export const setSubjectNotTaken = async (req: Request, res: Response) => {
+  if (!canManageEnrollment(req)) {
+    return res.status(403).json({ error: 'No tiene permisos para modificar inscripciones' });
+  }
+  try {
+    const { id, subjectId } = req.params;
+    const notTaken = req.body?.notTaken === true;
+
+    const inscription = await Inscription.findByPk(id, { attributes: ['id', 'schoolPeriodId', 'gradeId'] });
+    if (!inscription) return res.status(404).json({ error: 'Inscripción no encontrada' });
+    const row = await InscriptionSubject.findOne({ where: { inscriptionId: inscription.id, subjectId: Number(subjectId) } });
+    if (!row) return res.status(404).json({ error: 'Materia no encontrada en esta inscripción' });
+
+    if (notTaken) {
+      const notRepairable = await getNotRepairableSubjectIds(inscription.schoolPeriodId, inscription.gradeId);
+      if (notRepairable.has(Number(subjectId))) {
+        return res.status(400).json({ error: 'Esta materia está marcada como "No Reparable": el estudiante siempre debe cursarla' });
+      }
+    }
+    await row.update({ notTaken });
+    res.json({ subjectId: Number(subjectId), notTaken });
+  } catch (error: any) {
+    console.error('[setSubjectNotTaken] Error:', error);
+    res.status(500).json({ error: 'Error actualizando la materia', details: error.message });
   }
 };
 

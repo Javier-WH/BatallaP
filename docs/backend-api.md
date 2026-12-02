@@ -86,6 +86,7 @@ Los namespaces están registrados en [`backend/src/app.ts`](../backend/src/app.t
 | DELETE | `/:id` | Eliminar inscripción. |
 | POST | `/:id/subjects` | Agregar materia manualmente. |
 | DELETE | `/:id/subjects/:subjectId` | Remover materia. |
+| PUT | `/:id/subjects/:subjectId/not-taken` | **Materia «no cursada»**. Body `{ notTaken: boolean }`. El estudiante sigue inscrito (la numeración de lista no cambia) pero no cursa la materia: queda fuera de promedios, aprobación, cierre y revisión; sale como `N` en Resumen Final, Actas y boletín (con nota de repitiente); sus notas se conservan. En Notas Históricas/Certificadas el período actual no aporta nada: se ve la nota aprobada del período anterior (solo lectura) o la celda queda editable si no está en el sistema. 400 si la materia es «No Reparable» (siempre se cursa). `GET /:id` devuelve por materia `notTaken` y `notRepairable`. El cierre de período premarca como no cursadas, en la inscripción del repitiente, las materias que aprobó (salvo «No Reparable»); la vista previa del cierre las lista en `notTakenSubjectNames`. |
 | POST | `/:id/unmatriculate` | **Sacar de Matrícula** (CE/Admin/Master): vuelve a `pending` y quita la sección; conserva notas y materias. |
 | POST | `/:id/withdraw` · `/:id/reactivate` | Equivalentes a `/api/matriculations/:id/withdraw|reactivate` pero por id de inscripción (solo estudiantes que ya tienen `Inscription`). Reactivar ya no recibe `sectionId`. |
 

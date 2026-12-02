@@ -16,6 +16,8 @@ export interface BoletinSubject {
   lapsos: { termId: number; termName: string; score: number | null }[];
   finalScore: number | null;
   status: string;
+  /** Enrolled but not taken (repeater who already passed it): printed as N. */
+  notTaken?: boolean;
 }
 export interface BoletinStudent {
   inscriptionId: number;
@@ -236,11 +238,11 @@ const BoletinStudentPage: React.FC<{
                 const lapseScore = subj.lapsos.find((l) => l.termId === t.id);
                 return (
                   <Text key={t.id} style={styles.colTerm}>
-                    {formatScoreForSubject(lapseScore ? lapseScore.score : 0, subj.usesLiteralGrades || false, letterGrades, maxGrade)}
+                    {subj.notTaken ? 'N' : formatScoreForSubject(lapseScore ? lapseScore.score : 0, subj.usesLiteralGrades || false, letterGrades, maxGrade)}
                   </Text>
                 );
               })}
-              <Text style={styles.colFinal}>{formatScoreForSubject(subj.finalScore, subj.usesLiteralGrades || false, letterGrades, maxGrade)}</Text>
+              <Text style={styles.colFinal}>{subj.notTaken ? 'N' : formatScoreForSubject(subj.finalScore, subj.usesLiteralGrades || false, letterGrades, maxGrade)}</Text>
             </View>
           );
         })}

@@ -342,7 +342,24 @@ const PeriodClosureManagement: React.FC = () => {
       key: 'status',
       render: (_: any, record: OutcomeRecord) => {
         const s = STATUS_LABELS[record.status];
-        return s ? <Tag color={s.color} icon={s.icon}>{s.label}</Tag> : record.status;
+        const notTaken = record.notTakenSubjectNames ?? [];
+        return (
+          <Space direction="vertical" size={2}>
+            {s ? <Tag color={s.color} icon={s.icon}>{s.label}</Tag> : record.status}
+            {notTaken.length > 0 && (
+              <Tooltip
+                title={(
+                  <div>
+                    <div style={{ marginBottom: 4 }}>Al repetir seguirá inscrito en todas las materias, pero estas ya las aprobó y quedarán marcadas como «no cursada» (se pueden cambiar a mano):</div>
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>{notTaken.map((name, i) => <li key={i}>{name}</li>)}</ul>
+                  </div>
+                )}
+              >
+                <Tag color="gold" style={{ cursor: 'help', margin: 0 }}>{notTaken.length} no cursada{notTaken.length === 1 ? '' : 's'}</Tag>
+              </Tooltip>
+            )}
+          </Space>
+        );
       },
       width: 180,
     },

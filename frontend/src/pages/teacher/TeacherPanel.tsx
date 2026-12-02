@@ -125,6 +125,8 @@ interface InscriptionSubject {
   qualifications: Qualification[];
   /** Lapso grade typed by hand by Control de Estudios: it replaces the total computed from the evaluations. */
   termOverride?: { score: number; overriddenAt?: string | null } | null;
+  /** Enrolled but not taken (repeater who already passed it): his grades here are ignored by averages. */
+  notTaken?: boolean;
 }
 
 interface Student {
@@ -2713,6 +2715,11 @@ const totalPercentage = evaluationPlan?.reduce((acc, curr) => acc + Number(curr?
                               </td>
                               <td className={`grading-col-student${rowIndex % 2 !== 0 ? ' grading-col-zebra' : ''}`} style={{ padding: '2px 6px', border: '1px solid var(--color-text-muted)', textAlign: 'left', fontSize: 12, position: 'sticky', left: 0, zIndex: 5, boxShadow: '2px 0 4px rgba(15,23,42,0.06)' }}>
                                 {enrollment.student?.lastName}, {enrollment.student?.firstName}
+                                {insSub?.notTaken && (
+                                  <Tooltip title="No cursa esta materia (ya la aprobó): sus notas aquí se conservan pero no cuentan para promedio ni aprobación">
+                                    <Tag color="gold" style={{ marginLeft: 4, marginRight: 0, fontSize: 10 }}>No cursada</Tag>
+                                  </Tooltip>
+                                )}
                                 {enrollment.withdrawnAt && (
                                   <Tag color="orange" style={{ marginLeft: 4, marginRight: 0, fontSize: 10 }}>Retirado</Tag>
                                 )}

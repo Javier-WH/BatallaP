@@ -434,6 +434,9 @@ export const getRevisionStudents = async (req: Request, res: Response) => {
         if (processedSubjects.has(insSub.id)) continue;
         processedSubjects.add(insSub.id);
 
+        // "No cursada": the student does not take it (repeater who already passed it) — never goes to revision.
+        if (insSub.notTaken) continue;
+
         // Skip pending subjects — their grades belong to the MP flow, never to revision.
         if (pendingSubjectSet.has(`${insAny.id}-${insSub.subjectId}`)) continue;
 

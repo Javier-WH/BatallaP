@@ -266,6 +266,9 @@ export class FinalGradeCalculator {
     let subjectCount = 0;
 
     for (const insSub of inscriptionRecord.inscriptionSubjects) {
+      // "No cursada": the student is enrolled (roster numbering) but does not take it — e.g. a repeater who
+      // already passed it. No grade, no average, no failure, nothing persisted for this period.
+      if ((insSub as any).notTaken) continue;
       // Skip subjects excluded from closure: notRepairable=true AND
       // includeInAverage=false. These subjects don't count as failed, don't
       // affect the average, and don't generate pending subjects.
@@ -653,6 +656,7 @@ export class FinalGradeCalculator {
     let subjectCount = 0;
 
     for (const insSub of orderedSubjects) {
+      if ((insSub as any).notTaken) continue; // "no cursada": outside average and approval
       // Skip subjects excluded from closure: notRepairable=true AND
       // includeInAverage=false. These subjects don't count as failed, don't
       // affect the average, and don't generate pending subjects.

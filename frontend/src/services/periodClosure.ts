@@ -44,6 +44,8 @@ export interface OutcomeRecord {
   finalAverage: string | null;
   failedSubjects: number;
   failedSubjectNames?: string[];
+  /** Repeaters only: subjects already passed, flagged "no cursada" in the new inscription. */
+  notTakenSubjectNames?: string[];
   status: 'aprobado' | 'materias_pendientes' | 'reprobado';
   promotionGrade?: {
     id: number;

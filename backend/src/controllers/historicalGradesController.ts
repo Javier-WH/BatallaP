@@ -350,6 +350,10 @@ export const getHistoricalGradesBySection = async (req: Request, res: Response) 
         : ((is as any).finalGrade ? [(is as any).finalGrade] : []);
       const termGrades: any[] = (is as any).termGrades || [];
       if (!ins || !subj) continue;
+      // "No cursada" (repeater who already passed it): this period contributes no grade — not even an empty
+      // system row, which would lock the cell. The previous period's approved grade (same grade level) is the
+      // one that shows, read-only; if the student has none in the system the cell stays editable.
+      if ((is as any).notTaken) continue;
 
       if (fgRows.length === 0) {
         // No SubjectFinalGrade rows: compute from term grades if possible,
@@ -500,6 +504,7 @@ export const getHistoricalGradesBySection = async (req: Request, res: Response) 
     // 8b. Consolidated mode: deduplicate grades by (personId, gradeId, subjectId)
     //     Priority: 1) materia_pendiente / revision_materia_pendiente, 2) revision, 3) regular/transferencia/equivalencia
     if (isConsolidated) {
+      const periodStartYear = new Map<number, number>(allPeriods.map((p: any) => [p.id, Number(p.startYear) || 0]));
       const priority = (gt: string | null): number => {
         if (!gt) return 3;
         if (gt === 'materia_pendiente' || gt === 'revision_materia_pendiente') return 1;
@@ -513,11 +518,16 @@ export const getHistoricalGradesBySection = async (req: Request, res: Response) 
         if (!existing) {
           gradeByKey.set(key, g);
         } else {
-          // Keep the one with higher priority (lower number)
+          // Keep the one with higher priority (lower number); on a tie the most recent period with a real
+          // score wins (a repeater has the same grade level and subject in two periods).
           const existingPri = priority(existing.gradeType);
           const newPri = priority(g.gradeType);
           if (newPri < existingPri) {
             gradeByKey.set(key, g);
+          } else if (newPri === existingPri && g.finalScore != null) {
+            const existingStart = existing.schoolPeriodId != null ? (periodStartYear.get(existing.schoolPeriodId) ?? 0) : 0;
+            const newStart = g.schoolPeriodId != null ? (periodStartYear.get(g.schoolPeriodId) ?? 0) : 0;
+            if (existing.finalScore == null || newStart > existingStart) gradeByKey.set(key, g);
           }
         }
       }

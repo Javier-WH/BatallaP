@@ -453,6 +453,11 @@ function fillSheetByNamedRanges(
         sheet.getRow(row).getCell(col).value = 'P';
         continue;
       }
+      // "No cursada": the student is enrolled but does not take this subject (repeater who already passed it).
+      if (!isMpSection && insSub?.notTaken) {
+        sheet.getRow(row).getCell(col).value = 'N';
+        continue;
+      }
       const isLiteral = insSub?.subject?.usesLiteralGrades ?? columnSubject?.usesLiteralGrades;
       // For MP sections, check if the student was absent (I) instead of showing 00.
       // The LAST encounter with information governs: if it was an absence -> "I".
@@ -1183,6 +1188,7 @@ export const exportPerformanceSummary = async (req: Request, res: Response) => {
             )
           );
           if (!insSub) continue;
+          if (!isMpSection && (insSub as any).notTaken) continue; // "no cursada": not counted in the subject's stats
 
           enrolled++;
           // Students with unresolved pending subjects show "P" in every
@@ -2814,6 +2820,8 @@ export const getBoletinData = async (req: Request, res: Response) => {
           ? (is.subject?.subjectGroup?.bulletinAbbreviation || is.subject?.subjectGroup?.name || 'Participación en Grupos de Creación, Recreación y Producción')
           : (is.subject?.name || '');
 
+        // "No cursada" (repeater who already passed it): shown as N, outside the average and the ranking.
+        const notTaken = !!is.notTaken;
         return {
           id: is.subjectId,
           name: subjectName,
@@ -2823,12 +2831,16 @@ export const getBoletinData = async (req: Request, res: Response) => {
           subjectGroupName: is.subject?.subjectGroup?.name || null,
           teacherName: teacherMap.get(is.subjectId) || '',
           usesLiteralGrades: is.subject?.usesLiteralGrades || false,
-          includeInAverage: includeInAverageMap.get(is.subjectId) !== false,
-          lapsos,
-          finalScore,
-          status: GradeCalculationService.resolveStatus(finalScore, Number(settings.passing_grade || 10)),
+          includeInAverage: !notTaken && includeInAverageMap.get(is.subjectId) !== false,
+          notTaken,
+          lapsos: notTaken ? lapsos.map((l: any) => ({ ...l, score: null })) : lapsos,
+          finalScore: notTaken ? null : finalScore,
+          status: notTaken ? 'no_cursada' : GradeCalculationService.resolveStatus(finalScore, Number(settings.passing_grade || 10)),
         };
       })));
+
+      // Repeater note for the boletín: only the subjects he actually takes count.
+      const notTakenCount = subjects.filter((sub: any) => sub.notTaken).length;
 
       return {
         inscriptionId: ins.id,
@@ -2841,6 +2853,8 @@ export const getBoletinData = async (req: Request, res: Response) => {
         sectionId: ins.sectionId,
         guideTeacher: guideMap.get(ins.sectionId) || '',
         subjects,
+        notTakenCount,
+        takenCount: subjects.length - notTakenCount,
       };
     }));
 
@@ -3067,6 +3081,7 @@ export const getGeneralAverages = async (req: Request, res: Response) => {
       const subjectsData: { includeInAverage: boolean; termScores: { termId: number; score: number | null }[]; finalScore: number | null }[] = [];
 
       (ins.inscriptionSubjects || []).forEach((is: any) => {
+        if (is.notTaken) return; // "no cursada": outside every average
         const includeInAverage = averageEligibleSubjects ? averageEligibleSubjects.has(is.subjectId) : true;
         // Build term grades with fallback to qualifications + councilPoints
         const termGradesArr = GradeCalculationService.buildTermGradesWithFallback(

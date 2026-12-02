@@ -225,8 +225,10 @@ export const getCouncilData = async (req: Request, res: Response) => {
           councilPointId: currentTermPoints?.id,
           // The lapso grade was typed by Control de Estudios: shown fixed, council points are not allowed on it.
           termOverride: currentTermOverride,
+          // "No cursada": enrolled but not taken (repeater who already passed it) — shown as N, outside the average
+          notTaken: !!is.notTaken,
           grade: Math.max(MIN_FINAL_GRADE, Math.round(currentTermGrade * 100) / 100),
-          includeInAverage: includeInAverageMap.get(is.subjectId) ?? true,
+          includeInAverage: !is.notTaken && (includeInAverageMap.get(is.subjectId) ?? true),
           hasOtherTermsPoints: otherTermsPoints.length > 0,
           otherTermsInfo: otherTermsPoints.map((cp: any) => ({
             termName: cp.term?.name,

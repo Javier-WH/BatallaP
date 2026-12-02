@@ -66,6 +66,8 @@ interface CouncilStudent {
     councilPointId?: number;
     /** The lapso grade was typed by hand by Control de Estudios: shown fixed, takes no council points. */
     termOverride?: boolean;
+    /** Enrolled but not taken (repeater who already passed it): shown as N, outside average and approval. */
+    notTaken?: boolean;
     grade: number;
     includeInAverage?: boolean;
     hasOtherTermsPoints: boolean;
@@ -294,7 +296,7 @@ async function buildCouncilWorkbook(p: CouncilExcelParams): Promise<ArrayBuffer>
   const positionMap = new Map<number, number>();
   sortedByAvg.forEach((s, idx) => positionMap.set(s.id, idx + 1));
   const failedCount = (student: CouncilStudent) =>
-    student.subjects.filter(s => !isPassingGrade((s.grade || 0) + (p.isPreliminary ? 0 : (s.points || 0)), p.passingGrade)).length;
+    student.subjects.filter(s => !s.notTaken && !isPassingGrade((s.grade || 0) + (p.isPreliminary ? 0 : (s.points || 0)), p.passingGrade)).length;
 
   const zebraFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'F7FAFC' } };
   // Cédulas escolares show the bare number: they are not official documents,
@@ -317,11 +319,16 @@ async function buildCouncilWorkbook(p: CouncilExcelParams): Promise<ArrayBuffer>
       if (p.showPrevTerms) {
         p.prevTerms.forEach(pt => {
           const prev = subject?.previousTermsData?.find(i => i.termId === pt.termId);
-          row.push(prev ? Number(formatGrade(prev.finalGrade, p.rounding)) : '-');
+          row.push(subject?.notTaken ? 'N' : (prev ? Number(formatGrade(prev.finalGrade, p.rounding)) : '-'));
         });
       }
       const baseGrade = subject?.grade ?? 0;
       const points = subject?.points ?? 0;
+      // "No cursada": the student does not take this subject — it shows N and does not count
+      if (subject?.notTaken) {
+        row.push('N', p.isPreliminary ? '' : '', 'N');
+        return;
+      }
       row.push(
         subject ? Number(formatGrade(baseGrade, p.rounding)) : '-',
         p.isPreliminary ? '' : points,
@@ -715,7 +722,7 @@ const CourseCouncil: React.FC = () => {
 
   const validateMissingPoints = (): CouncilStudent[] => {
     return studentsData.filter(student => {
-      const hasFailingGrade = student.subjects.some(s => !isPassingGrade(s.grade || 0, passingGrade));
+      const hasFailingGrade = student.subjects.some(s => !s.notTaken && !isPassingGrade(s.grade || 0, passingGrade));
       const totalPoints = student.subjects.reduce((sum, s) => sum + (s.points || 0), 0);
       return hasFailingGrade && totalPoints === 0;
     });
@@ -1649,6 +1656,7 @@ const CourseCouncil: React.FC = () => {
 
               const pt = (subjectData.previousTermsData || []).find(p => p.termId === ptn.termId);
               if (!pt) return <Text type="secondary">-</Text>;
+              if (subjectData.notTaken) return <Tooltip title="No cursada"><Text strong type="secondary">N</Text></Tooltip>;
 
               return (
                 <Tooltip
@@ -1698,6 +1706,7 @@ const CourseCouncil: React.FC = () => {
                 : record.subjects.find(s => s.id === colDef.subjectId);
               if (!subjectData) return <Text type="secondary">-</Text>;
               const baseGrade = subjectData.grade || 0;
+              if (subjectData.notTaken) return <Tooltip title="No cursada: el estudiante no cursa esta materia (no cuenta para el promedio)"><Text strong type="secondary">N</Text></Tooltip>;
               return (
                 <Tooltip title={subjectData.termOverride ? 'Nota colocada manualmente por Control de Estudios: reemplaza el cálculo' : 'Nota Base del lapso actual'}>
                   <Text style={{
@@ -1722,6 +1731,7 @@ const CourseCouncil: React.FC = () => {
                 ? record.subjects.find(s => s.groupId === colDef.groupId)
                 : record.subjects.find(s => s.id === colDef.subjectId);
               if (!subjectData) return <Text type="secondary">-</Text>;
+              if (subjectData.notTaken) return <Text type="secondary">—</Text>;
               if (subjectData.termOverride) {
                 return (
                   <Tooltip title="Nota fija colocada por Control de Estudios: no admite puntos de consejo">
@@ -1787,6 +1797,7 @@ const CourseCouncil: React.FC = () => {
                 ? record.subjects.find(s => s.groupId === colDef.groupId)
                 : record.subjects.find(s => s.id === colDef.subjectId);
               if (!subjectData) return <Text type="secondary">-</Text>;
+              if (subjectData.notTaken) return <Text strong type="secondary">N</Text>;
               const baseGrade = subjectData.grade || 0;
               const currentPoints = subjectData.points || 0;
               const totalGrade = roundGrade((baseGrade + currentPoints) * 100) / 100;
@@ -2268,7 +2279,7 @@ const CourseCouncil: React.FC = () => {
               title: 'Materias reprobadas',
               key: 'failingSubjects',
               render: (_: unknown, record: CouncilStudent) => {
-                const failing = record.subjects.filter(s => !isPassingGrade(s.grade || 0, passingGrade));
+                const failing = record.subjects.filter(s => !s.notTaken && !isPassingGrade(s.grade || 0, passingGrade));
                 return (
                   <Space wrap>
                     {failing.map(s => (

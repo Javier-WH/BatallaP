@@ -8,6 +8,7 @@ import {
 import { FinalGradeCalculator } from './finalGradeCalculator';
 import { StudentPromotionEngine } from './studentPromotionEngine';
 import { loadClosureStudentGroups, sortClosureStudentGroups } from './periodClosureStudentService';
+import { getSubjectNotRepairableMapByGradeAndPeriod } from './subjectOrderService';
 
 type InscriptionWithAssociations = Inscription & {
   student?: Person;
@@ -20,6 +21,8 @@ interface PreviewOutcome {
   finalAverage: number | null;
   failedSubjects: number;
   failedSubjectNames: string[];
+  /** Repeaters only: subjects already passed, which the closure will flag "no cursada" in the new inscription. */
+  notTakenSubjectNames: string[];
   status: 'aprobado' | 'materias_pendientes' | 'reprobado';
   isRezagado: boolean;
   graduatedAt: Date | null;
@@ -76,11 +79,22 @@ export class PeriodClosurePreview {
           .filter(r => r.status === 'reprobada')
           .map(r => r.subjectName || `Materia #${r.subjectId}`);
 
+        // A repeater retakes only what he failed: the passed subjects (except "No Reparable") start as "no cursada"
+        const notRepairableMap = status === 'reprobado'
+          ? await getSubjectNotRepairableMapByGradeAndPeriod(inscription.gradeId, schoolPeriodId)
+          : new Map<number, boolean>();
+        const notTakenSubjectNames = status === 'reprobado'
+          ? summary.subjectResults
+              .filter(r => r.status === 'aprobada' && notRepairableMap.get(r.subjectId) !== true)
+              .map(r => r.subjectName || `Materia #${r.subjectId}`)
+          : [];
+
         previews.push({
           inscriptionId: inscription.id,
           finalAverage,
           failedSubjects,
           failedSubjectNames,
+          notTakenSubjectNames,
           status,
           isRezagado,
           graduatedAt,

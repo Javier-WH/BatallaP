@@ -8,6 +8,8 @@ export interface BoletinHTMLSubject {
   teacherName?: string;
   usesLiteralGrades?: boolean;
   includeInAverage?: boolean;
+  /** Enrolled but not taken (repeater who already passed it): printed as N, outside the average. */
+  notTaken?: boolean;
   lapsos: { termId: number; termName: string; score: number }[];
   finalScore: number | null;
   status: string;
@@ -22,6 +24,9 @@ export interface BoletinHTMLStudent {
   sectionId?: number;
   guideTeacher?: string;
   subjects: BoletinHTMLSubject[];
+  /** Repeater: how many subjects he does not take / takes (the average only counts the latter). */
+  notTakenCount?: number;
+  takenCount?: number;
   rankTrend?: 'up' | 'down' | 'same' | null;
   observation?: string;
   listNumber?: number;
@@ -134,6 +139,15 @@ const buildStudentSheet = (
     const subjName = escapeHtml(subj.name);
     const teacher = escapeHtml(subj.teacherName || '');
     const usesLiteral = subj.usesLiteralGrades || false;
+
+    if (subj.notTaken) {
+      return `<tr${isEven ? ' class="alt"' : ''}>
+      <td class="subject">${subjName}</td>
+      ${terms.map(() => '<td class="dash">N</td>').join('')}
+      <td class="dash">N</td>
+      <td class="teacher-cell">${teacher ? escapeHtml(subj.teacherName || '') : '—'}</td>
+    </tr>`;
+    }
 
     const lapseCells = terms.map((t) => {
       const lapse = subj.lapsos.find((l) => l.termId === t.id);
@@ -260,6 +274,9 @@ const buildStudentSheet = (
     <div class="summary">
       ${summaryStats}
     </div>
+    ${(student.notTakenCount ?? 0) > 0
+      ? `<p class="repeater-note">Estudiante repitiente: el promedio se calcula solo con las ${student.takenCount ?? student.subjects.filter((s) => !s.notTaken).length} materias que cursa; las marcadas con N ya fueron aprobadas.</p>`
+      : ''}
 
     <div class="footer-row">
       <div class="observations">
@@ -669,6 +686,7 @@ export const generateBoletinHTML = (data: BoletinHTMLData): string => {
   }
 
   /* Summary */
+  .repeater-note{ margin:6px 0 0; font-size:10px; font-style:italic; color:#5B5A52; }
   .summary{
     margin:12px 22px 0;
     display:grid;

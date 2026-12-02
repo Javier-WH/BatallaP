@@ -592,6 +592,9 @@ async function buildCertifiedWorkbook(personId: number, templateName: string, op
       const fgRows: any[] = (is as any).finalGrades || [];
       const termGrades: any[] = (is as any).termGrades || [];
       if (!ins || !subj) continue;
+      // "No cursada" (repeater who already passed it): nothing from this period — the certificate keeps the
+      // grade he earned the previous time he took the subject at this grade level.
+      if ((is as any).notTaken) continue;
 
       if (fgRows.length === 0) {
         // Fallback: compute from term grades if no SubjectFinalGrade exists
@@ -740,6 +743,12 @@ async function buildCertifiedWorkbook(personId: number, templateName: string, op
         const newPri = priority(g.gradeType);
         if (newPri < existingPri) {
           gradeByKey.set(key, g);
+        } else if (newPri === existingPri && g.finalScore != null) {
+          // Same grade level and subject in two periods (repeater): the most recent real score wins.
+          const startYearOf = (periodId: number | null) => (periodId != null ? (allPeriods.find((p: any) => p.id === periodId)?.startYear ?? 0) : 0);
+          if (existing.finalScore == null || startYearOf(g.schoolPeriodId) > startYearOf(existing.schoolPeriodId)) {
+            gradeByKey.set(key, g);
+          }
         }
       }
     }
