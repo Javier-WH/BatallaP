@@ -209,6 +209,10 @@ describe('Grade Edit Requests — GET pending + count', () => {
     expect(req.qualification.evaluationPlan.description).toBe('Examen parcial');
     expect(req.qualification.inscriptionSubject.subject.name).toBeTruthy();
     expect(req.qualification.inscriptionSubject.inscription.student.firstName.toLowerCase()).toBe('estudiante');
+    expect(req.qualification.inscriptionSubject.inscription.grade.id).toBe(setup.structure.grade.id);
+    expect(req.qualification.inscriptionSubject.inscription.grade.name).toBeTruthy();
+    expect(req.qualification.inscriptionSubject.inscription.section.id).toBe(setup.structure.section.id);
+    expect(req.qualification.inscriptionSubject.inscription.section.name).toBeTruthy();
     expect(req.requester.username).toBe('teacher');
   });
 

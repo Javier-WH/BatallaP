@@ -23,6 +23,8 @@ interface EditRequest {
       subject?: { id: number; name: string };
       inscription?: {
         student?: { id: number; firstName: string; lastName: string; document: string };
+        grade?: { id: number; name: string };
+        section?: { id: number; name: string };
       };
     };
   };
@@ -90,8 +92,16 @@ const QualificationEditRequests = () => {
       title: 'Estudiante',
       key: 'student',
       render: (_: unknown, r: EditRequest) => {
-        const student = r.qualification?.inscriptionSubject?.inscription?.student;
-        return student ? `${student.firstName} ${student.lastName}` : '—';
+        const inscription = r.qualification?.inscriptionSubject?.inscription;
+        const student = inscription?.student;
+        if (!student) return '—';
+        const gradeSection = [inscription?.grade?.name, inscription?.section?.name].filter(Boolean).join(' ');
+        return (
+          <div>
+            <div>{`${student.firstName} ${student.lastName}`}</div>
+            {gradeSection && <div style={{ fontSize: 12, color: '#888' }}>{gradeSection}</div>}
+          </div>
+        );
       },
     },
     {
@@ -229,6 +239,11 @@ const QualificationEditRequests = () => {
               {reviewingRequest.qualification?.inscriptionSubject?.inscription?.student
                 ? `${reviewingRequest.qualification.inscriptionSubject.inscription.student.firstName} ${reviewingRequest.qualification.inscriptionSubject.inscription.student.lastName}`
                 : '—'}
+              {(() => {
+                const inscription = reviewingRequest.qualification?.inscriptionSubject?.inscription;
+                const gradeSection = [inscription?.grade?.name, inscription?.section?.name].filter(Boolean).join(' ');
+                return gradeSection ? <span style={{ color: '#888' }}> — {gradeSection}</span> : null;
+              })()}
             </p>
             <p>
               <strong>Materia:</strong> {reviewingRequest.qualification?.inscriptionSubject?.subject?.name || '—'}

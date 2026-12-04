@@ -3645,6 +3645,8 @@ export const getPendingQualificationEditRequests = async (_req: Request, res: Re
                   attributes: ['id'],
                   include: [
                     { model: Person, as: 'student', attributes: ['id', 'firstName', 'lastName', 'document'] },
+                    { model: Grade, as: 'grade', attributes: ['id', 'name'] },
+                    { model: Section, as: 'section', attributes: ['id', 'name'] },
                   ],
                 },
               ],
