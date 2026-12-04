@@ -18,6 +18,11 @@ interface BankConnection {
   hasPassword: boolean;
   accountKind?: 'ahorro' | 'corriente' | null;
   active: boolean;
+  bankCode?: string | null;
+  accountNumber?: string | null;
+  holderName?: string | null;
+  holderDocument?: string | null;
+  mobilePhone?: string | null;
 }
 interface BankProvider { key: string; name: string; accountType: 'natural' | 'juridica'; needsCredentials: boolean; }
 interface VerificationResult {
@@ -50,6 +55,11 @@ const BankVerification: React.FC = () => {
   const [formUser, setFormUser] = useState('');
   const [formPass, setFormPass] = useState('');
   const [formKind, setFormKind] = useState<'ahorro' | 'corriente' | null>(null);
+  const [formBankCode, setFormBankCode] = useState<string | undefined>();
+  const [formAccountNumber, setFormAccountNumber] = useState('');
+  const [formHolderName, setFormHolderName] = useState('');
+  const [formHolderDocument, setFormHolderDocument] = useState('');
+  const [formMobilePhone, setFormMobilePhone] = useState('');
   const [cfgError, setCfgError] = useState('');
 
   const loadConnections = () => api.get<BankConnection[]>('/bank-verification/connections')
@@ -86,6 +96,11 @@ const BankVerification: React.FC = () => {
     setFormUser(conn?.username ?? '');
     setFormPass('');
     setFormKind(conn?.accountKind ?? null);
+    setFormBankCode(conn?.bankCode ?? undefined);
+    setFormAccountNumber(conn?.accountNumber ?? '');
+    setFormHolderName(conn?.holderName ?? '');
+    setFormHolderDocument(conn?.holderDocument ?? '');
+    setFormMobilePhone(conn?.mobilePhone ?? '');
     setCfgError('');
     setFormOpen(true);
   };
@@ -101,8 +116,12 @@ const BankVerification: React.FC = () => {
   const saveConnection = async () => {
     setCfgError('');
     try {
-      const payload = { provider: formProvider, label: formLabel.trim(), username: formUser.trim(), password: formPass, accountKind: formKind };
-      if (editing) await api.put(`/bank-verification/connections/${editing.id}`, { label: payload.label, username: payload.username, password: formPass || undefined, accountKind: formKind });
+      const collection = {
+        bankCode: formBankCode ?? '', accountNumber: formAccountNumber, holderName: formHolderName,
+        holderDocument: formHolderDocument, mobilePhone: formMobilePhone,
+      };
+      const payload = { provider: formProvider, label: formLabel.trim(), username: formUser.trim(), password: formPass, accountKind: formKind, ...collection };
+      if (editing) await api.put(`/bank-verification/connections/${editing.id}`, { label: payload.label, username: payload.username, password: formPass || undefined, accountKind: formKind, ...collection });
       else await api.post('/bank-verification/connections', payload);
       closeEditor();
       loadConnections();
@@ -283,6 +302,23 @@ const BankVerification: React.FC = () => {
                 <Input.Password className="mb-3" value={formPass} onChange={e => setFormPass(e.target.value)} />
               </>
             )}
+            <div className="border-t border-slate-200 pt-3 mb-1 text-xs font-semibold text-slate-600">
+              Datos de cobro (se muestran a los representantes al pagar)
+            </div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Banco de la cuenta</label>
+            <Select
+              className="w-full mb-3" placeholder="Automático según el proveedor" allowClear showSearch optionFilterProp="label"
+              value={formBankCode} onChange={v => setFormBankCode(v)}
+              options={banks.map(b => ({ value: b.code, label: `${b.code} — ${b.shortName || b.name}` }))}
+            />
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Número de cuenta (transferencia)</label>
+            <Input className="mb-3" maxLength={40} value={formAccountNumber} onChange={e => setFormAccountNumber(e.target.value.replace(/\D/g, ''))} />
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Teléfono de pago móvil</label>
+            <Input className="mb-3" maxLength={30} value={formMobilePhone} onChange={e => setFormMobilePhone(e.target.value)} />
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Nombre / razón social del titular</label>
+            <Input className="mb-3" maxLength={150} value={formHolderName} onChange={e => setFormHolderName(e.target.value)} />
+            <label className="block text-xs font-semibold text-slate-500 mb-1">CI / RIF del titular</label>
+            <Input className="mb-3" maxLength={30} value={formHolderDocument} onChange={e => setFormHolderDocument(e.target.value)} />
             {cfgError && <Alert type="error" showIcon className="mb-3" message={cfgError} />}
             <div className="flex gap-2">
               <Button onClick={closeEditor}>Volver</Button>

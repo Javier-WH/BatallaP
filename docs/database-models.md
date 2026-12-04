@@ -194,6 +194,9 @@ PeriodGrade ──1:N──► ScheduleDayTurnException ──N:1──► Subje
 SchoolPeriod ──1:N──► ScheduleLink ──1:N──► ScheduleLinkItem ──N:1──► Subject, PeriodGrade
 ```
 
+### Verificación bancaria
+- **BankConnection** (`bank_connections`): cuenta receptora (proveedor, credenciales de banca en línea nunca expuestas) + datos de cobro públicos `bankCode`, `accountNumber`, `holderName`, `holderDocument`, `mobilePhone` que se muestran a los representantes.
+
 ## Reglas de integridad importantes
 
 - **`StudentGuardian`** tiene UNIQUE(`studentId`, `relationship`). Al cambiar representante con rol `mother`/`father` no se puede reutilizar la misma tupla; hay que demote (isRepresentative=false) o destroy según el caso. Ver memoria histórica del fix.

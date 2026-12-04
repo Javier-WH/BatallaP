@@ -18,7 +18,8 @@ const Login: React.FC = () => {
       const { data } = await api.post('/auth/login', values);
       message.success('Bienvenido el sistema');
       login(data.user);
-      navigate('/dashboard');
+      const roles: string[] = data.user?.roles ?? [];
+      navigate(roles.length > 0 && roles.every(r => r === 'Representante') ? '/representante' : '/dashboard');
     } catch (error: any) {
       message.error(error.response?.data?.message || 'Error al iniciar sesión');
     } finally {

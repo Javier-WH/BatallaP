@@ -15,7 +15,23 @@ const publicConnection = (c: BankConnection) => ({
   hasPassword: !!c.password,
   accountKind: c.accountKind,
   active: c.active,
+  bankCode: c.bankCode,
+  accountNumber: c.accountNumber,
+  holderName: c.holderName,
+  holderDocument: c.holderDocument,
+  mobilePhone: c.mobilePhone,
 });
+
+const COLLECTION_FIELDS = ['bankCode', 'accountNumber', 'holderName', 'holderDocument', 'mobilePhone'] as const;
+
+/** Trims the public collection fields present in the body (empty string clears the value). */
+const collectionPatch = (body: any): Partial<Record<typeof COLLECTION_FIELDS[number], string | null>> => {
+  const patch: Partial<Record<typeof COLLECTION_FIELDS[number], string | null>> = {};
+  for (const f of COLLECTION_FIELDS) {
+    if (body?.[f] !== undefined) patch[f] = String(body[f] ?? '').trim() || null;
+  }
+  return patch;
+};
 
 /** GET /api/bank-verification/providers — banks we have a verification flow for. */
 export const listProviders = async (req: Request, res: Response) => {
@@ -50,6 +66,7 @@ export const createConnection = async (req: Request, res: Response) => {
     username: username?.trim() || null,
     password: password || null,
     accountKind: accountKind ?? null,
+    ...collectionPatch(req.body),
   });
   return res.status(201).json(publicConnection(created));
 };
@@ -70,6 +87,7 @@ export const updateConnection = async (req: Request, res: Response) => {
     password: password ? String(password) : conn.password,
     accountKind: accountKind != null ? accountKind : conn.accountKind,
     active: active != null ? !!active : conn.active,
+    ...collectionPatch(req.body),
   });
   return res.json(publicConnection(conn));
 };
@@ -81,62 +99,65 @@ export const deleteConnection = async (req: Request, res: Response) => {
   return res.json({ message: 'Conexión eliminada' });
 };
 
+/** Error carrying the HTTP status a verification failure should be reported with. */
+export class VerificationInputError extends Error {
+  constructor(message: string, public status = 400) { super(message); }
+}
+
+export interface BankVerificationInput {
+  connectionId: number;
+  bankCode?: string;
+  last4: string;
+  cedula?: string;
+  date?: string;
+}
+
 /**
- * POST /api/bank-verification/verify
- * Body: { connectionId, bankCode?, last4, cedula?, date? }
- *
  * Checks whether a transfer reached the configured receiving account. The
  * slow work (a headless browser reading the bank) happens inside the provider
- * services, which queue and batch simultaneous requests, so this handler may
- * take minutes under load — clients must use a long timeout.
- *
- * Today only Master can call it. Before opening it to clients (parents paying
- * from their phones) it still needs: authentication per user, a rate limit
- * (each call occupies the shared bank session), validation that the amount
- * matches what is owed and that the reference was not already used, and a
- * response that never exposes other people's movements.
+ * services, which queue and batch simultaneous requests, so this may take
+ * minutes under load. Shared by the Master screen and the representative flow.
  */
+export async function runBankVerification(body: any) {
+  const { connectionId, bankCode, last4, cedula, date } = body ?? {};
+  if (!connectionId) throw new VerificationInputError('Seleccione el banco receptor');
+  if (!last4 || !/^\d{4}$/.test(String(last4))) {
+    throw new VerificationInputError('Indique los últimos 4 dígitos de la referencia');
+  }
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new VerificationInputError('Fecha inválida');
+
+  const conn = await BankConnection.findByPk(Number(connectionId));
+  if (!conn || !conn.active) throw new VerificationInputError('La conexión bancaria no existe o está inactiva');
+  if (conn.provider !== 'bvc_natural' && conn.provider !== 'bdv_natural') {
+    throw new VerificationInputError('Este proveedor aún no tiene flujo de verificación');
+  }
+  // BDV's movement table does not expose the payer's cédula — only required
+  // for providers that can actually match on it (BVC).
+  if (conn.provider !== 'bdv_natural' && (!cedula || !/^\d{6,9}$/.test(String(cedula).replace(/\D/g, '')))) {
+    throw new VerificationInputError('Indique la cédula del pagador');
+  }
+  if (!conn.username || !conn.password) throw new VerificationInputError('La conexión no tiene credenciales configuradas');
+
+  const input = {
+    bankCode: bankCode ? String(bankCode) : undefined,
+    last4: String(last4),
+    cedula: cedula ? String(cedula) : '',
+    date: date ? String(date) : undefined,
+  };
+  return conn.provider === 'bdv_natural'
+    ? verifyBdvPayment(input, conn.id, { user: conn.username, pass: conn.password }, conn.accountKind)
+    : verifyBankPayment(input, { user: conn.username, pass: conn.password });
+}
+
+/** POST /api/bank-verification/verify — Master only (representatives use /api/representative/verify-payment). */
 export const verifyPayment = async (req: Request, res: Response) => {
   try {
     if (!isMaster(req)) {
       return res.status(403).json({ message: 'Solo el usuario Master puede verificar pagos' });
     }
-    const { connectionId, bankCode, last4, cedula, date } = req.body ?? {};
-    if (!connectionId) return res.status(400).json({ message: 'Seleccione el banco receptor' });
-    if (!last4 || !/^\d{4}$/.test(String(last4))) {
-      return res.status(400).json({ message: 'Indique los últimos 4 dígitos de la referencia' });
-    }
-    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
-      return res.status(400).json({ message: 'Fecha inválida' });
-    }
-
-    const conn = await BankConnection.findByPk(Number(connectionId));
-    if (!conn || !conn.active) {
-      return res.status(400).json({ message: 'La conexión bancaria no existe o está inactiva' });
-    }
-    if (conn.provider !== 'bvc_natural' && conn.provider !== 'bdv_natural') {
-      return res.status(400).json({ message: 'Este proveedor aún no tiene flujo de verificación' });
-    }
-    // BDV's movement table does not expose the payer's cédula — only required
-    // for providers that can actually match on it (BVC).
-    if (conn.provider !== 'bdv_natural' && (!cedula || !/^\d{6,9}$/.test(String(cedula).replace(/\D/g, '')))) {
-      return res.status(400).json({ message: 'Indique la cédula del pagador' });
-    }
-    if (!conn.username || !conn.password) {
-      return res.status(400).json({ message: 'La conexión no tiene credenciales configuradas' });
-    }
-
-    const input = {
-      bankCode: bankCode ? String(bankCode) : undefined,
-      last4: String(last4),
-      cedula: cedula ? String(cedula) : '',
-      date: date ? String(date) : undefined,
-    };
-    const result = conn.provider === 'bdv_natural'
-      ? await verifyBdvPayment(input, conn.id, { user: conn.username, pass: conn.password }, conn.accountKind)
-      : await verifyBankPayment(input, { user: conn.username, pass: conn.password });
-    return res.json(result);
+    return res.json(await runBankVerification(req.body));
   } catch (error: any) {
+    if (error instanceof VerificationInputError) return res.status(error.status).json({ message: error.message });
     console.error('[verifyPayment] Error:', error);
     return res.status(500).json({ message: 'Error al verificar el pago' });
   }

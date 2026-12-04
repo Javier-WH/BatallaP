@@ -19,9 +19,16 @@ interface BankConnectionAttributes {
   /** Bank account row to read ('ahorro' | 'corriente'); null = all rows. */
   accountKind: 'ahorro' | 'corriente' | null;
   active: boolean;
+  /** Sudeban code of the receiving bank (null = derived from the provider). */
+  bankCode: string | null;
+  /** Public collection data shown to representatives (never credentials). */
+  accountNumber: string | null;
+  holderName: string | null;
+  holderDocument: string | null;
+  mobilePhone: string | null;
 }
 
-interface BankConnectionCreationAttributes extends Optional<BankConnectionAttributes, 'id' | 'username' | 'password' | 'active' | 'accountType' | 'accountKind'> { }
+interface BankConnectionCreationAttributes extends Optional<BankConnectionAttributes, 'id' | 'username' | 'password' | 'active' | 'accountType' | 'accountKind' | 'bankCode' | 'accountNumber' | 'holderName' | 'holderDocument' | 'mobilePhone'> { }
 
 class BankConnection extends Model<BankConnectionAttributes, BankConnectionCreationAttributes> implements BankConnectionAttributes {
   public id!: number;
@@ -32,6 +39,11 @@ class BankConnection extends Model<BankConnectionAttributes, BankConnectionCreat
   public password!: string | null;
   public accountKind!: 'ahorro' | 'corriente' | null;
   public active!: boolean;
+  public bankCode!: string | null;
+  public accountNumber!: string | null;
+  public holderName!: string | null;
+  public holderDocument!: string | null;
+  public mobilePhone!: string | null;
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
 }
@@ -46,6 +58,11 @@ BankConnection.init(
     password: { type: DataTypes.STRING(255), allowNull: true },
     accountKind: { type: DataTypes.ENUM('ahorro', 'corriente'), allowNull: true },
     active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+    bankCode: { type: DataTypes.STRING(4), allowNull: true },
+    accountNumber: { type: DataTypes.STRING(40), allowNull: true },
+    holderName: { type: DataTypes.STRING(150), allowNull: true },
+    holderDocument: { type: DataTypes.STRING(30), allowNull: true },
+    mobilePhone: { type: DataTypes.STRING(30), allowNull: true },
   },
   { sequelize, tableName: 'bank_connections' }
 );

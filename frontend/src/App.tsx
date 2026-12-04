@@ -74,7 +74,8 @@ import DirectorSettings from '@/pages/director/DirectorSettings';
 
 
 import RepresentativeLayout from '@/pages/representative/RepresentativeLayout';
-import MyStudents from '@/pages/representative/MyStudents';
+import RepresentativePortal from '@/pages/representative/RepresentativePortal';
+import RepresentativePay from '@/pages/representative/RepresentativePay';
 
 // Student Module Imports
 import StudentLayout from '@/pages/student/StudentLayout';
@@ -351,7 +352,8 @@ function AppRoutes() {
 
         {/* Representative Module */}
         <Route path="representante" element={<RequireAuth allowedRoles={['Representante']}><RepresentativeLayout /></RequireAuth>}>
-          <Route index element={<MyStudents />} />
+          <Route index element={<RepresentativePortal />} />
+          <Route path="pagar" element={<RepresentativePay />} />
         </Route>
 
         {/* Student Module */}

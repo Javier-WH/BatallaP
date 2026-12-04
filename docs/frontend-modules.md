@@ -152,7 +152,9 @@ Todos los servicios consumen la instancia `api` con `withCredentials: true`.
 | Archivo | Descripción |
 |---------|-------------|
 | `representative/RepresentativeLayout.tsx` | Layout. |
-| `representative/MyStudents.tsx` | Lista de estudiantes a cargo con link al expediente. |
+| `representative/RepresentativePortal.tsx` | Vista única "Representante" (índice): saldo, botón Pagar saldo e Historial, filtro por estudiante, tarjetas con "Ver boletín" (bloqueado por solvencia) y "Ver datos". Servicio `representativeService.ts`. |
+| `representative/RepresentativePay.tsx` | `/representante/pagar`: pestañas de método, datos del colegio con copiar y formulario de verificación del pago. |
+| `representative/MyStudents.tsx` | Lista previa de estudiantes (ya no enrutada). |
 
 ### Alumno (`/estudiante`)
 | Archivo | Descripción |

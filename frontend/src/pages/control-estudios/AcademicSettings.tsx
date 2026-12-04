@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Card, Form, Input, InputNumber, Button, Typography, Space, message, Spin, DatePicker, TimePicker, Switch, Table, Modal, Popconfirm, Tooltip, Alert, Tag, Row, Col, Empty, Tabs, Divider, Collapse } from 'antd';
+import { Card, Form, Input, InputNumber, Select, Button, Typography, Space, message, Spin, DatePicker, TimePicker, Switch, Table, Modal, Popconfirm, Tooltip, Alert, Tag, Row, Col, Empty, Tabs, Divider, Collapse } from 'antd';
 import {
   SaveOutlined,
   PlusOutlined,
@@ -54,6 +54,7 @@ interface SettingsFormValues {
   remedial_max_grade?: number;
   remedial_failure_percentage?: number;
   grade_edit_grace_hours?: number;
+  report_card_solvency_month?: string;
 }
 
 interface TermFormValues {
@@ -114,6 +115,7 @@ const AcademicSettings: React.FC = () => {
         remedial_max_grade: res.data.remedial_max_grade !== undefined ? Number(res.data.remedial_max_grade) : 9,
         remedial_failure_percentage: res.data.remedial_failure_percentage !== undefined ? Number(res.data.remedial_failure_percentage) : 50,
         grade_edit_grace_hours: res.data.grade_edit_grace_hours !== undefined ? Number(res.data.grade_edit_grace_hours) : 24,
+        report_card_solvency_month: res.data.report_card_solvency_month ?? '',
       });
       
       // Load letter grades configuration
@@ -762,6 +764,22 @@ const AcademicSettings: React.FC = () => {
                     rules={[{ required: true, message: 'Requerido' }]}
                   >
                     <InputNumber min={0} max={720} step={0.001} precision={3} style={{ width: '100%', height: 44, display: 'flex', alignItems: 'center' }} addonAfter="hrs" />
+                  </Form.Item>
+                  <Form.Item
+                    name="report_card_solvency_month"
+                    label={<Text style={{ fontWeight: 700, fontSize: 13 }}>Solvencia para ver boletines (representantes)</Text>}
+                    tooltip="Mes hasta el cual el estudiante debe estar solvente (matrícula, gastos administrativos y mensualidades) para que su representante pueda ver el boletín en el portal. Sin restricción: siempre pueden verlo."
+                  >
+                    <Select
+                      style={{ width: '100%' }}
+                      size="large"
+                      options={[
+                        { value: '', label: 'Sin restricción' },
+                        ...[['Sep', 'Septiembre'], ['Oct', 'Octubre'], ['Nov', 'Noviembre'], ['Dec', 'Diciembre'], ['Jan', 'Enero'], ['Feb', 'Febrero'],
+                          ['Mar', 'Marzo'], ['Apr', 'Abril'], ['May', 'Mayo'], ['Jun', 'Junio'], ['Jul', 'Julio'], ['Aug', 'Agosto']]
+                          .map(([value, label]) => ({ value, label: `Solvente hasta ${label}` })),
+                      ]}
+                    />
                   </Form.Item>
                 </Col>
                 <Col span={12}>

@@ -663,6 +663,20 @@ Catálogo de bancos venezolanos (códigos Sudeban, nombre, RIF, ícono bajo `/up
 
 ---
 
+## 👪 Portal del representante – `/api/representative` (`representativeRoutes.ts`)
+
+Solo rol `Representante` (401 sin sesión, 403 otro rol). Todo se filtra por los estudiantes vinculados al `GuardianProfile` del usuario (`representativeAccessService`); nunca se expone un estudiante ajeno.
+
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| GET | `/overview` | Estudiantes con grado/sección, saldo **vencido** por moneda (`pending`), `totals` y `reportCard` (`allowed`, `requiredMonth`, `reason`). |
+| GET | `/payment-accounts` | Datos de cobro públicos de las conexiones bancarias activas y verificables (banco, ícono, cuenta, titular, CI/RIF, teléfono, `methods`). Nunca credenciales. |
+| GET | `/history?inscriptionId=` | Deudas (`remaining` por cargo) y pagos de cada representado. |
+| POST | `/verify-payment` | `{ connectionId, method: 'transferencia'\|'pago_movil', bankCode (emisor), last4, cedula?, date, inscriptionIds? }`. Verifica en el banco (`runBankVerification`); **el monto lo reporta el banco** (VES). Si existe, registra el pago con `createPayment` (un estudiante) o `createSharedPayment` (varios, reparto por prioridad) y devuelve `applied` y lo que `remaining` queda debiendo. Referencia repetida → 409. Máx. 5 consultas al banco cada 10 min por usuario (429) y una en curso a la vez (409). No devuelve datos del movimiento bancario. |
+| GET | `/students/:personId/boletin-data?inscriptionId=` | Mismos datos de `/performance-summary/boletin-data` para el `BoletinPDF` (generado al vuelo en el navegador), limitado al representado y a la solvencia: 403 `REPORT_CARD_BLOCKED` si debe matrícula, gastos administrativos o mensualidades hasta el mes de `report_card_solvency_month` (Setting, vacío = sin restricción; períodos anteriores y el paquete sin mes siempre cuentan; items/otros no). |
+
+Los datos de cobro (`bankCode`, `accountNumber`, `holderName`, `holderDocument`, `mobilePhone`) se editan en `/master/verificacion` (`PUT /api/bank-verification/connections/:id`, solo Master). Limitaciones conocidas: BDV no entrega la cédula del pagador, así que la protección frente a reclamar un pago ajeno es la referencia única + el límite de intentos.
+
 ## Patrones generales
 
 - **Autenticación**: implícita por sesión. Revisar `req.session` en los controllers que requieren usuario logueado.
