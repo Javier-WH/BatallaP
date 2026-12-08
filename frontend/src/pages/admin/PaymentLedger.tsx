@@ -1190,6 +1190,10 @@ function yearProgress(student: LedgerStudent, feeFor: (month: string) => number,
 
 const inputCls = 'w-full text-sm border border-[#C5CAD2] px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-[#2F5EA8] focus:border-[#2F5EA8]';
 
+const pmInput = 'w-full h-[46px] px-3.5 text-sm bg-white border border-[#DFE4EC] rounded-[10px] hover:border-[#C4CCD9] placeholder:text-[#A3ADBD] focus:outline-none focus:ring-2 focus:ring-[#2F5EA8]';
+const pmLabel = 'text-[13px] font-semibold text-[#5D687B]';
+const pmLink = 'p-0 border-0 bg-transparent text-[#2F5EA8] text-[13px] font-semibold cursor-pointer hover:underline';
+
 function Field({ label, children, className = '' }: { label: string; children: React.ReactNode; className?: string }) {
   return (
     <label className={`block ${className}`}>
@@ -1299,6 +1303,15 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
   });
   const [banks, setBanks] = useState<Bank[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [applyOpen, setApplyOpen] = useState(() => !!(prefill as any).scope && (prefill as any).scope !== 'auto');
+  const [noteOpen, setNoteOpen] = useState(false);
+  const amountRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { const t = setTimeout(() => amountRef.current?.focus(), 50); return () => clearTimeout(t); }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
   // One id per modal opening: retries/double clicks of the same form can never create two payments.
   const [requestId] = useState(() => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`));
   useEffect(() => {
@@ -1569,100 +1582,166 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
     }
   };
 
+  const scopeHelp: Record<string, string> = {
+    auto: 'Deudas anteriores primero, luego inscripción, items y mensualidades en orden.',
+    tuition: 'Solo inscripción y mensualidades, en orden. Ignora items vendibles.',
+    item: 'Compra directa: va al item elegido (o se reparte entre los items pendientes) aunque haya otras deudas pendientes.',
+    collaboration: 'El dinero va solo a la colaboración elegida; no toca inscripción, mensualidades ni items.',
+  };
+  const scopeLabel: Record<string, string> = {
+    auto: 'automático, en orden de deudas',
+    tuition: 'inscripción y mensualidades',
+    item: 'item vendible',
+    collaboration: 'solo una colaboración',
+  };
+  const currencySymbol: Record<string, string> = { VES: 'Bs.', USD: '$', EUR: '€', USDT: '₮' };
+
+  // What is still missing, shown beside the button instead of a mystery disabled state.
+  const missing: string[] = [];
+  if (!form.studentId) missing.push('estudiante');
+  if (!(Number(form.amount) > 0)) missing.push('monto');
+  if (!form.paymentDate) missing.push('fecha');
+  if (form.scope === 'item' && !(pendingItems.length > 0 || sharedActive)) missing.push('items pendientes');
+  if (form.scope === 'collaboration' && pendingCollabs.length === 0) missing.push('colaboraciones pendientes');
+  if (def.bank && !form.bank) missing.push('banco');
+  if (def.account && !form.account.trim()) missing.push(def.accountLabel ? 'cuenta' : 'usuario o cuenta');
+  if (!referenceOk) missing.push('referencia (4 dígitos)');
+  if (def.notesRequired && !form.notes.trim()) missing.push('descripción del método');
+  if (!portionsOk && Number(form.amount) > 0 && missing.length === 0) missing.push('reparto entre estudiantes');
+
+  const studentName = selectedStudent?.name ?? '';
+  const initials = (() => {
+    const [surnames = '', names = ''] = studentName.split(',').map(p => p.trim());
+    return ((names[0] || '') + (surnames[0] || '')).toLocaleUpperCase('es') || '?';
+  })();
+  const studentMeta = selectedStudent ? [selectedStudent.gradeName, selectedStudent.sectionName].filter(Boolean).join(' ') : '';
+  const showNote = def.notesRequired || noteOpen || !!form.notes;
+
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <div className="bg-white border border-[#C5CAD2] w-full max-w-md shadow-lg max-h-[95vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E4E6EB] bg-[#EDEEF1]">
-          <h3 className="text-sm font-bold uppercase tracking-wide">Registrar nuevo pago</h3>
-          <button onClick={onClose} className="text-[#6B7280] hover:text-[#14181F]"><X size={16} /></button>
-        </div>
-        <form onSubmit={handleSubmit} className="p-4 grid grid-cols-2 gap-3">
-          <Field label="Estudiante" className="col-span-2">
-            {/* Highlighted: the whole payment hangs on who it is registered to. */}
-            <select value={form.studentId} onChange={set('studentId')} required
-              className={`${inputCls} ${form.studentId ? 'font-bold' : ''}`}
-              style={form.studentId ? { borderColor: '#2F5EA8', boxShadow: '0 0 0 2px rgba(47,94,168,0.30)', backgroundColor: '#EEF3FC', color: '#1E4478' } : undefined}>
-              <option value="" disabled>Seleccionar…</option>
-              {students.map(s => <option key={s.inscriptionId} value={s.inscriptionId}>{s.rosterNumber != null ? `${s.rosterNumber}. ` : ''}{s.name}</option>)}
-            </select>
-          </Field>
-          <Field label="Aplicar a" className="col-span-2">
-            <select value={form.scope} onChange={e => setForm(f => ({ ...f, scope: e.target.value as typeof f.scope, chargeId: '' }))} className={inputCls}>
-              <option value="auto">Automático (en orden de deudas)</option>
-              <option value="tuition">Inscripción y mensualidades</option>
-              <option value="item">Item vendible</option>
-              {(pendingCollabs.length > 0 || form.scope === 'collaboration') && <option value="collaboration">Solo una colaboración</option>}
-            </select>
-            <span className="text-[11px] text-[#8B909A]">
-              {form.scope === 'auto' && 'Deudas anteriores primero, luego inscripción, items y mensualidades en orden.'}
-              {form.scope === 'tuition' && 'Solo inscripción y mensualidades, en orden. Ignora items vendibles.'}
-              {form.scope === 'item' && 'Compra directa: va al item elegido (o se reparte entre los items pendientes) aunque haya otras deudas pendientes.'}
-              {form.scope === 'collaboration' && 'El dinero va solo a la colaboración elegida; no toca inscripción, mensualidades ni items.'}
-            </span>
-            {form.scope === 'auto' && pendingCollabs.length > 0 && (
-              <label className="flex items-start gap-2 mt-1.5 text-xs text-[#4B5563] cursor-pointer">
-                <input type="checkbox" className="mt-0.5" checked={form.includeCollaborations}
-                  onChange={e => setForm(f => ({ ...f, includeCollaborations: e.target.checked }))} />
-                <span>
-                  <b>Incluir las colaboraciones en la cola de pagos.</b> Si se marca, lo que sobre después de cubrir
-                  las deudas normales pasa a: {pendingCollabs.map(c => c.name).join(', ')}.
-                </span>
-              </label>
-            )}
-          </Field>
-          {form.scope === 'collaboration' && (
-            <Field label="Colaboración" className="col-span-2">
-              <select value={form.chargeId} onChange={set('chargeId')} className={inputCls}>
-                <option value="">Todas las pendientes (en orden)</option>
-                {pendingCollabs.map(c => (
-                  <option key={c.chargeId} value={c.chargeId}>{c.name} — falta {moneyOf(c.remaining, c.currency)}</option>
-                ))}
-              </select>
-              {selectedStudent && pendingCollabs.length === 0 && (
-                <span className="text-[11px] text-[#8B909A]">El estudiante no tiene colaboraciones pendientes.</span>
-              )}
-            </Field>
-          )}
-          {form.scope === 'item' && (
-            <Field label="Item" className="col-span-2">
-              <select value={form.chargeId} onChange={set('chargeId')} className={inputCls}>
-                <option value="">Automático (repartir entre todos los items pendientes)</option>
-                {pendingItems.map(i => (
-                  <option key={i.id} value={i.id}>{i.description} — pendiente {i.remaining.toFixed(2)} {i.currency}</option>
-                ))}
-              </select>
-              {selectedStudent && pendingItems.length === 0 && (
-                <span className="text-[11px] text-[#8B909A]">El estudiante no tiene items vendibles pendientes.</span>
-              )}
-            </Field>
-          )}
+    <div className="fixed inset-0 bg-[#101828]/50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-3"
+      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <form onSubmit={handleSubmit} role="dialog" aria-modal="true" aria-labelledby="pm-title"
+        className="flex flex-col bg-white text-[#162033] w-full sm:max-w-[480px] h-[98dvh] sm:h-[min(960px,calc(100dvh-16px))] overflow-hidden rounded-t-2xl sm:rounded-2xl shadow-[0_24px_60px_rgba(16,24,40,0.3)]">
+        <header className="flex items-center justify-between pl-6 pr-5 pt-[18px] pb-3.5">
+          <h2 id="pm-title" className="m-0 text-xl font-bold tracking-tight">Registrar pago</h2>
+          <button type="button" onClick={onClose} aria-label="Cerrar"
+            className="grid place-items-center w-9 h-9 rounded-[10px] text-[#5D687B] hover:bg-[#F5F7FA] hover:text-[#162033]">
+            <X size={18} />
+          </button>
+        </header>
 
-          <Field label="Método de pago" className="col-span-2">
-            <select value={form.method} onChange={changeMethod} className={inputCls}>
-              {METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select>
-          </Field>
+        <div className="grid grid-cols-[minmax(0,1fr)] auto-rows-max content-start gap-[18px] px-6 pt-1 pb-5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+          {/* Estudiante */}
+          <div className="grid gap-1.5">
+            <label htmlFor="pm-student" className={pmLabel}>Estudiante</label>
+            <div className="relative flex items-center gap-3 px-3.5 py-2.5 bg-[#F5F7FA] border border-[#DFE4EC] rounded-xl hover:border-[#C4CCD9] focus-within:ring-2 focus-within:ring-[#2F5EA8] focus-within:ring-offset-2">
+              <span aria-hidden className="grid place-items-center shrink-0 w-[38px] h-[38px] rounded-full bg-[#E8EEFC] text-[#1F4FD8] text-sm font-bold">{initials}</span>
+              <span className="grid flex-1 min-w-0">
+                <span className="font-semibold truncate">{selectedStudent ? studentName : 'Seleccionar estudiante'}</span>
+                {studentMeta && <span className="text-[13px] text-[#5D687B]">{studentMeta}</span>}
+              </span>
+              <ChevronDown size={16} className="text-[#5D687B]" />
+              {/* Native select stretched over the card: keeps native a11y and mobile pickers */}
+              <select id="pm-student" value={form.studentId} onChange={set('studentId')} required
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer">
+                <option value="" disabled>Seleccionar…</option>
+                {students.map(s => <option key={s.inscriptionId} value={s.inscriptionId}>{s.rosterNumber != null ? `${s.rosterNumber}. ` : ''}{s.name}</option>)}
+              </select>
+            </div>
+          </div>
 
-          <Field label="Moneda">
-            <select value={form.currency} onChange={set('currency')} className={inputCls}>
-              {PAYMENT_CURRENCIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-            </select>
-          </Field>
-          <Field label="Fecha del pago">
-            <DmyDateInput value={form.paymentDate} max={todayStr} onChange={v => setForm(f => ({ ...f, paymentDate: v }))} />
-          </Field>
-          <Field label={`Monto (${form.currency})`} className="col-span-2">
-            <input type="number" step="0.01" min="0" value={form.amount} onChange={set('amount')} required
-              inputMode="decimal" placeholder="0.00" className={inputCls} />
-          </Field>
+          {/* Monto: lo principal de la pantalla */}
+          <div className="grid gap-1.5">
+            <label htmlFor="pm-amount" className={pmLabel}>Monto</label>
+            <div className="px-4 pt-3.5 pb-3 bg-[#F5F7FA] border border-[#DFE4EC] rounded-[14px] focus-within:bg-white focus-within:border-[#2F5EA8] focus-within:shadow-[0_0_0_3px_#E8EEFC]">
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 text-2xl font-semibold text-[#5D687B]">{currencySymbol[form.currency] ?? form.currency}</span>
+                <input id="pm-amount" ref={amountRef} type="text" inputMode="decimal" autoComplete="off" placeholder="0.00"
+                  value={form.amount}
+                  onChange={e => {
+                    const cleaned = e.target.value.replace(',', '.').replace(/[^\d.]/g, '');
+                    const next = cleaned.match(/^\d*\.?\d{0,2}/)?.[0] ?? '';
+                    setForm(f => ({ ...f, amount: next }));
+                  }}
+                  className="flex-1 w-0 min-w-0 p-0 border-0 bg-transparent text-[30px] font-bold tracking-tight tabular-nums placeholder:text-[#B3BCCB] focus:outline-none" />
+                <div className="relative shrink-0">
+                  <select aria-label="Moneda" value={form.currency} onChange={set('currency')}
+                    className="appearance-none h-10 pl-3 pr-8 rounded-[10px] bg-[#E8ECF3] text-sm font-semibold text-[#162033] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#2F5EA8]">
+                    {PAYMENT_CURRENCIES.map(c => <option key={c.value} value={c.value}>{c.value}</option>)}
+                  </select>
+                  <ChevronDown size={14} className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+                </div>
+              </div>
+
+              <div className="mt-2.5 pt-2.5 border-t border-[#DFE4EC] text-[13px] text-[#5D687B]">
+                {!applyOpen ? (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>Se aplica: {scopeLabel[form.scope]}</span>
+                    <button type="button" className={pmLink} onClick={() => setApplyOpen(true)}>Cambiar</button>
+                  </div>
+                ) : (
+                  <div className="grid gap-2">
+                    <div className="relative">
+                      <select aria-label="Aplicar a" value={form.scope}
+                        onChange={e => setForm(f => ({ ...f, scope: e.target.value as typeof f.scope, chargeId: '' }))}
+                        className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
+                        <option value="auto">Automático (en orden de deudas)</option>
+                        <option value="tuition">Inscripción y mensualidades</option>
+                        <option value="item">Item vendible</option>
+                        {(pendingCollabs.length > 0 || form.scope === 'collaboration') && <option value="collaboration">Solo una colaboración</option>}
+                      </select>
+                      <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+                    </div>
+                    <p className="m-0">{scopeHelp[form.scope]}</p>
+
+                    {form.scope === 'collaboration' && (
+                      <div className="relative">
+                        <select aria-label="Colaboración" value={form.chargeId} onChange={set('chargeId')} className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
+                          <option value="">Todas las pendientes (en orden)</option>
+                          {pendingCollabs.map(c => (
+                            <option key={c.chargeId} value={c.chargeId}>{c.name} — falta {moneyOf(c.remaining, c.currency)}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+                        {selectedStudent && pendingCollabs.length === 0 && <span className="block mt-1">El estudiante no tiene colaboraciones pendientes.</span>}
+                      </div>
+                    )}
+                    {form.scope === 'item' && (
+                      <div className="relative">
+                        <select aria-label="Item" value={form.chargeId} onChange={set('chargeId')} className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
+                          <option value="">Automático (repartir entre todos los items pendientes)</option>
+                          {pendingItems.map(i => (
+                            <option key={i.id} value={i.id}>{i.description} — pendiente {i.remaining.toFixed(2)} {i.currency}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+                        {selectedStudent && pendingItems.length === 0 && <span className="block mt-1">El estudiante no tiene items vendibles pendientes.</span>}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {form.scope === 'auto' && pendingCollabs.length > 0 && (
+            <label className="flex items-start gap-3 px-3.5 py-2.5 border border-[#DFE4EC] rounded-xl text-[13px] text-[#5D687B] cursor-pointer hover:bg-[#F5F7FA]">
+              <input type="checkbox" className="mt-0.5 shrink-0 w-[18px] h-[18px] accent-[#2F5EA8] cursor-pointer" checked={form.includeCollaborations}
+                onChange={e => setForm(f => ({ ...f, includeCollaborations: e.target.checked }))} />
+              <span>
+                <b className="text-[#162033]">Incluir las colaboraciones en la cola de pagos.</b> Si se marca, lo que sobre después de cubrir
+                las deudas normales pasa a: {pendingCollabs.map(c => c.name).join(', ')}.
+              </span>
+            </label>
+          )}
           {atParNote && (
-            <div className="col-span-2 text-xs bg-[#E8F5EC] border border-[#B7DEC3] text-[#1A4D2E] px-3 py-2">
+            <div className="text-[13px] bg-[#E8F5EC] border border-[#B7DEC3] text-[#1A4D2E] px-3.5 py-2.5 rounded-xl">
               <b>A la par:</b> {Number(form.amount).toFixed(2)} {form.currency} saldan {Number(form.amount).toFixed(2)} EUR
               (no se convierten por tasa).
             </div>
           )}
           {activeDiscount && (
-            <div className="col-span-2 text-xs bg-[#E8F5EC] border border-[#B7DEC3] text-[#1A4D2E] px-3 py-2">
+            <div className="text-[13px] bg-[#E8F5EC] border border-[#B7DEC3] text-[#1A4D2E] px-3.5 py-2.5 rounded-xl">
               <b>Descuento por pagar en {form.currency}{activeDiscount.name ? ` · ${activeDiscount.name}` : ''}:</b>{' '}
               {activeDiscount.kind === 'percent'
                 ? `${activeDiscount.value}% menos. Cada ${form.currency} pagado salda ${(1 / (1 - activeDiscount.value / 100)).toFixed(2)} de deuda.`
@@ -1678,7 +1757,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
             const ratesUsed = coverageEstimate.ratesUsed ?? new Map<string, number>();
             const ddmmyyyy = form.paymentDate ? form.paymentDate.split('-').reverse().join('/') : '';
             return (
-              <div className="col-span-2 text-xs bg-[#EEF2F9] border border-[#C9D6EC] text-[#274060] px-3 py-2">
+              <div className="text-[13px] bg-[#EEF2F9] border border-[#C9D6EC] text-[#274060] px-3.5 py-2.5 rounded-xl">
                 {foreign.length > 0 && (
                   <div>
                     <b>Abonaría ≈</b> {parts.map(p => `${fmt(p.amount)} ${p.currency}`).join(' + ')}
@@ -1698,44 +1777,51 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
             );
           })()}
 
+          {/* Pago compartido */}
           {sharedStudents.length > 0 && form.scope !== 'collaboration' && (
-            <div className="col-span-2 border border-[#C9D6EC] bg-[#F6F8FC] px-3 py-2 text-xs text-[#274060]">
-              <div className="font-semibold uppercase tracking-wide text-[10px] mb-1">Pago compartido con otros representados</div>
-              <div className="space-y-1">
-                {sharedStudents.map(st => (
-                  <label key={st.inscriptionId} className="flex items-start gap-2 cursor-pointer">
-                    <input type="checkbox" className="mt-0.5" checked={sharedPicked.has(st.inscriptionId)}
-                      onChange={() => togglePicked(st.inscriptionId)} />
-                    <span className="flex-1 min-w-0">
-                      <b className="font-semibold">{st.name}</b>
-                      <span className="text-[#61738F]"> — {st.where}{st.withdrawn ? ' · retirado' : ''}</span>
-                      <span className={st.hasDebt ? 'block text-[#8A5A00]' : 'block text-[#8B909A]'}>
-                        {st.hasDebt ? `Debe ${formatTotals(st.pending)}` : 'Sin deuda pendiente'}
-                      </span>
-                    </span>
-                  </label>
-                ))}
+            <div className="border border-[#DFE4EC] rounded-xl overflow-hidden shrink-0">
+              <div className="px-3.5 pt-3 pb-1">
+                <span className="text-[13px] font-semibold text-[#5D687B]">Compartir con otros representados</span>
               </div>
+              <ul className="m-0 p-0 list-none">
+                {sharedStudents.map(st => (
+                  <li key={st.inscriptionId}>
+                    <label className="flex items-center gap-3 px-3.5 py-2.5 cursor-pointer hover:bg-[#F5F7FA]">
+                      <input type="checkbox" className="shrink-0 w-[18px] h-[18px] m-0 accent-[#2F5EA8] cursor-pointer"
+                        checked={sharedPicked.has(st.inscriptionId)} onChange={() => togglePicked(st.inscriptionId)} />
+                      <span className="grid flex-1 min-w-0">
+                        <span className="font-semibold">{st.name}</span>
+                        <span className="text-[13px] text-[#5D687B]">
+                          {st.where}{st.withdrawn ? ' · retirado' : ''} ·{' '}
+                          {st.hasDebt
+                            ? <span className="px-1.5 py-px rounded-md bg-[#FDF3E1] text-[#A8590A] font-semibold">Debe {formatTotals(st.pending)}</span>
+                            : <span>Sin deuda pendiente</span>}
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
               {sharedPicked.size === 0 && (
-                <p className="mt-1 text-[#61738F]">Sin otros estudiantes marcados: el pago es solo para {selectedStudent?.name ?? 'el estudiante'}.</p>
+                <p className="m-0 px-3.5 py-2.5 bg-[#F5F7FA] border-t border-[#DFE4EC] text-[13px] text-[#5D687B]">
+                  Sin otros estudiantes marcados: el pago es solo para {selectedStudent?.name ?? 'el estudiante'}.
+                </p>
               )}
               {sharedActive && (
-                <div className="mt-2 border-t border-[#D5DEEE] pt-2">
-                  {!(Number(form.amount) > 0) && <p className="text-[#61738F]">Escribe el monto para ver cómo se reparte.</p>}
-                  {previewing && <p className="text-[#61738F]">Calculando reparto…</p>}
-                  {previewError && <p className="text-[#C0453A]">{previewError}</p>}
+                <div className="px-3.5 py-2.5 bg-[#F5F7FA] border-t border-[#DFE4EC] text-[13px] text-[#274060]">
+                  {!(Number(form.amount) > 0) && <p className="m-0 text-[#5D687B]">Escribe el monto para ver cómo se reparte.</p>}
+                  {previewing && <p className="m-0 text-[#5D687B]">Calculando reparto…</p>}
+                  {previewError && <p className="m-0 text-[#C0453A]">{previewError}</p>}
                   {portions && !previewing && (
                     <>
                       <div className="flex items-center justify-between mb-1">
                         <span className="font-semibold">Reparto por prioridad (editable)</span>
                         {portionEdits && (
-                          <button type="button" className="text-[#2F5EA8] hover:underline" onClick={() => setPortionEdits(null)}>
-                            Recalcular
-                          </button>
+                          <button type="button" className={pmLink} onClick={() => setPortionEdits(null)}>Recalcular</button>
                         )}
                       </div>
                       {portions.map(p => (
-                        <div key={p.inscriptionId} className="py-1 border-b border-[#E3E9F4] last:border-b-0">
+                        <div key={p.inscriptionId} className="py-1.5 border-b border-[#E3E9F4] last:border-b-0">
                           <div className="flex items-center gap-2">
                             <span className="flex-1 min-w-0 font-semibold truncate">{p.name}</span>
                             <input
@@ -1745,11 +1831,11 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
                                 ...(prev ?? Object.fromEntries(portions.map(x => [x.inscriptionId, x.amount.toFixed(2)]))),
                                 [p.inscriptionId]: e.target.value,
                               }))}
-                              className="w-28 border border-[#C5CAD2] px-2 py-1 text-right tabular-nums bg-white"
+                              className="w-28 h-9 border border-[#DFE4EC] rounded-lg px-2 text-right tabular-nums bg-white focus:outline-none focus:ring-2 focus:ring-[#2F5EA8]"
                             />
-                            <span className="w-10 text-[#61738F]">{form.currency}</span>
+                            <span className="w-10 text-[#5D687B]">{form.currency}</span>
                           </div>
-                          <div className="text-[11px] text-[#61738F] pl-1">
+                          <div className="text-xs text-[#5D687B] pl-0.5">
                             {p.allocations.length
                               ? p.allocations.map(a => `${a.amount.toFixed(2)} ${a.currency} · ${a.description ?? a.type ?? 'Deuda'}`).join(' + ')
                               : Number(portionAmount(p)) > 0 ? 'Excedente a favor' : 'No recibe pago'}
@@ -1766,57 +1852,130 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
             </div>
           )}
 
-          {def.bank && (
-            <Field label="Banco" className="col-span-2">
-              <select value={form.bank} onChange={set('bank')} required className={inputCls}>
-                <option value="">Seleccionar…</option>
-                {banks.map(b => <option key={b.id} value={b.shortName}>{b.code} — {b.shortName}</option>)}
-              </select>
-            </Field>
-          )}
+          {/* Método de pago y banco, lado a lado */}
+          <div className={`grid gap-3 ${def.bank ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)]'}`}>
+            <div className="grid gap-1.5 min-w-0">
+              <label htmlFor="pm-method" className={pmLabel}>Método de pago</label>
+              <div className="relative">
+                <select id="pm-method" value={form.method} onChange={changeMethod} className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
+                  {METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+                <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+              </div>
+            </div>
+            {def.bank && (
+              <div className="grid gap-1.5 min-w-0">
+                <label htmlFor="pm-bank" className={pmLabel}>Banco</label>
+                <div className="relative">
+                  <select id="pm-bank" value={form.bank} onChange={set('bank')} required className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
+                    <option value="">Seleccionar…</option>
+                    {banks.map(b => <option key={b.id} value={b.shortName}>{b.code} — {b.shortName}</option>)}
+                  </select>
+                  <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+                </div>
+              </div>
+            )}
+          </div>
+
           {def.account && (
-            <Field label={def.accountLabel ?? 'Usuario o cuenta'} className="col-span-2">
-              <input type="text" value={form.account} onChange={set('account')} required
-                placeholder="Quién realizó el pago" className={inputCls} />
-            </Field>
-          )}
-          {def.referenceLast4 && (
-            <Field label="Referencia (últimos 4 dígitos)" className="col-span-2">
-              <input type="text" inputMode="numeric" maxLength={4} pattern="\d{4}" value={form.reference}
-                onChange={e => setForm(f => ({ ...f, reference: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
-                required placeholder="0000" className={inputCls} />
-            </Field>
-          )}
-          {def.referenceOptional && (
-            <Field label="ID de la operación (opcional)" className="col-span-2">
-              <input type="text" value={form.reference} onChange={set('reference')}
-                placeholder="Ayuda a detectar pagos repetidos" className={inputCls} />
-            </Field>
-          )}
-          {def.notesRequired ? (
-            <Field label="Describa el método de pago" className="col-span-2">
-              <textarea value={form.notes} onChange={set('notes')} required rows={2}
-                placeholder="Ej.: cheque N° 0045 del Banco X" className={inputCls} />
-            </Field>
-          ) : (
-            <Field label="Nota (opcional)" className="col-span-2">
-              <textarea value={form.notes} onChange={set('notes')} rows={2} maxLength={1000}
-                placeholder="Ej.: paga solo la mitad, quedó en pagar el resto el lunes · lo trajo alguien que no es el representante"
-                className={inputCls} />
-            </Field>
+            <div className="grid gap-1.5">
+              <label htmlFor="pm-account" className={pmLabel}>{def.accountLabel ?? 'Usuario o cuenta'}</label>
+              <input id="pm-account" type="text" value={form.account} onChange={set('account')} required
+                placeholder="Quién realizó el pago" className={pmInput} />
+            </div>
           )}
 
-          <div className="col-span-2 flex items-center justify-end gap-2 pt-2 border-t border-[#E4E6EB] mt-1">
-            <button type="button" onClick={onClose} className="text-sm font-semibold px-3 py-1.5 border border-[#C5CAD2] hover:bg-[#F4F5F8]">
+          <div className={`grid gap-3 ${def.referenceLast4 ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)]'}`}>
+            <div className="grid gap-1.5 min-w-0">
+              <span className={pmLabel}>Fecha del pago</span>
+              <DmyDateInput value={form.paymentDate} max={todayStr} onChange={v => setForm(f => ({ ...f, paymentDate: v }))} />
+            </div>
+            {def.referenceLast4 && (
+              <div className="grid gap-1.5 min-w-0">
+                <label htmlFor="pm-ref" className={pmLabel}>Referencia (últimos 4)</label>
+                <input id="pm-ref" type="text" inputMode="numeric" autoComplete="off" maxLength={4} pattern="\d{4}" value={form.reference}
+                  onChange={e => setForm(f => ({ ...f, reference: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
+                  required placeholder="0000" className={`${pmInput} tracking-[0.2em] tabular-nums`} />
+              </div>
+            )}
+          </div>
+
+          {def.referenceOptional && (
+            <div className="grid gap-1.5">
+              <label htmlFor="pm-opid" className={pmLabel}>ID de la operación (opcional)</label>
+              <input id="pm-opid" type="text" value={form.reference} onChange={set('reference')}
+                placeholder="Ayuda a detectar pagos repetidos" className={pmInput} />
+            </div>
+          )}
+
+          {/* Nota */}
+          {!showNote ? (
+            <button type="button" className={`${pmLink} justify-self-start text-sm`} onClick={() => setNoteOpen(true)}>+ Agregar nota</button>
+          ) : def.notesRequired ? (
+            <div className="grid gap-1.5">
+              <label htmlFor="pm-note" className={pmLabel}>Describa el método de pago</label>
+              <textarea id="pm-note" value={form.notes} onChange={set('notes')} required rows={3}
+                placeholder="Ej.: cheque N° 0045 del Banco X" className={`${pmInput} h-auto py-3 resize-y`} />
+            </div>
+          ) : (
+            <div className="grid gap-1.5">
+              <label htmlFor="pm-note" className={pmLabel}>Nota (opcional)</label>
+              <textarea id="pm-note" value={form.notes} onChange={set('notes')} rows={3} maxLength={1000}
+                placeholder="Ej.: paga solo la mitad, quedó en pagar el resto el lunes · lo trajo alguien que no es el representante"
+                className={`${pmInput} h-auto py-3 resize-y`} />
+            </div>
+          )}
+        </div>
+
+        <footer className="grid gap-2.5 px-6 pt-3.5 pb-5 border-t border-[#DFE4EC] bg-white">
+          {Number(form.amount) > 0 && (() => {
+            const fmt = (n: number) => n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            if (sharedActive) {
+              return (
+                <div className="text-[13px] bg-[#EEF2F9] border border-[#C9D6EC] text-[#274060] px-3.5 py-2 rounded-xl">
+                  <div className="font-semibold">Reparto del pago compartido</div>
+                  {previewing && <div className="text-[#61738F]">Calculando…</div>}
+                  {previewError && <div className="text-[#C0453A]">{previewError}</div>}
+                  {portions && !previewing && (
+                    <>
+                      {portions.map(p => (
+                        <div key={p.inscriptionId} className="flex justify-between gap-3">
+                          <span className="truncate">{p.name}</span>
+                          <span className="tabular-nums whitespace-nowrap font-semibold">{fmt(Number(portionAmount(p)) || 0)} {form.currency}</span>
+                        </div>
+                      ))}
+                      <div className={`text-right font-semibold ${portionsOk ? 'text-[#1A4D2E]' : 'text-[#C0453A]'}`}>
+                        Suma: {fmt(portionsSum)} de {fmt(Number(form.amount))} {form.currency}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            }
+            if (form.scope === 'collaboration' || !coverageEstimate) return null;
+            const parts = coverageEstimate.parts;
+            if (!parts.length) return null;
+            return (
+              <div className="text-[13px] bg-[#EEF2F9] border border-[#C9D6EC] text-[#274060] px-3.5 py-2 rounded-xl">
+                <b>Se abona ≈</b> {parts.map(p => `${fmt(p.amount)} ${p.currency}`).join(' + ')}
+              </div>
+            );
+          })()}
+          {missing.length > 0 && Number(form.amount) > 0 && (
+            <p className="m-0 text-[13px] text-[#5D687B]">Falta: {missing.join(', ')}</p>
+          )}
+          <div className="flex gap-2.5">
+            <button type="button" onClick={onClose}
+              className="h-12 px-5 rounded-xl border border-[#DFE4EC] bg-white font-semibold hover:bg-[#F5F7FA]">
               Cancelar
             </button>
             <button type="submit" disabled={!complete || submitting}
-              className="text-sm font-semibold px-3 py-1.5 bg-[#2F5EA8] text-white hover:bg-[#284F8E] disabled:opacity-50 disabled:cursor-not-allowed">
+              className="flex-1 h-12 px-5 rounded-xl bg-[#2F5EA8] text-white font-semibold hover:bg-[#284F8E] disabled:bg-[#E6EAF2] disabled:text-[#8A95A8] disabled:cursor-not-allowed">
               {submitting ? 'Registrando…' : sharedActive ? 'Registrar pago compartido' : 'Registrar pago'}
             </button>
           </div>
-        </form>
-      </div>
+        </footer>
+      </form>
     </div>
   );
 }
