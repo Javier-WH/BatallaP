@@ -20,7 +20,7 @@
  *   CouncilChecklist.
  */
 
-import { roundFinalGrade, MIN_FINAL_GRADE, resolveGradeStatus } from './gradeEvaluationService';
+import { roundFinalGrade, MIN_FINAL_GRADE, resolveGradeStatus, contributionScore } from './gradeEvaluationService';
 
 export interface TermScoreInput {
   termId: number;
@@ -210,9 +210,7 @@ export class GradeCalculationService {
     termIds.forEach((id) => { fallbackScores[id] = 0; });
 
     for (const q of qualifications || []) {
-      if (q.isAbsent) continue;
-      const score = q.remedialScore != null && Number(q.remedialScore) > 0
-        ? Number(q.remedialScore) : Number(q.score) || 0;
+      const score = contributionScore(q);
       const percentage = Number(q.evaluationPlan?.percentage) || 0;
       const termId = q.evaluationPlan?.termId;
       if (termId && fallbackScores[termId] !== undefined) {

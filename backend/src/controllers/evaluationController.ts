@@ -46,7 +46,8 @@ import {
   sortSubjectsByOrder,
 } from '@/services/subjectOrderService';
 import { filterActiveGroupSubjects, filterActiveGroupSubjectsForTerm, resolveActiveGroupSubjectIds } from '@/services/subjectGroupService';
-import { resolveGradeStatus, MIN_FINAL_GRADE, roundFinalGrade } from '@/services/gradeEvaluationService';
+import { resolveGradeStatus, MIN_FINAL_GRADE, roundFinalGrade, contributionScore } from '@/services/gradeEvaluationService';
+import { parseLetterGrades, numericToLetter } from '@/services/letterGradeService';
 import { resolveContentTeacherId } from '@/services/thematicScopeService';
 import { mapThematicIdsByTitle, ThematicIdMaps } from '@/services/thematicCopyService';
 import { sanitizeText } from '@/utils/sanitizeText';
@@ -2202,12 +2203,15 @@ export const exportGradesExcelOficial = async (req: Request, res: Response) => {
       order: [['date', 'ASC']]
     });
 
-    const [institutionShortName, institutionCode] = await Promise.all([
+    const [institutionShortName, institutionCode, letterGradesSetting] = await Promise.all([
       Setting.findOne({ where: { key: 'institution_short_name' } }),
-      Setting.findOne({ where: { key: 'institution_code' } })
+      Setting.findOne({ where: { key: 'institution_code' } }),
+      Setting.findOne({ where: { key: 'letter_grades' } }),
     ]);
     const instName = institutionShortName?.getDataValue('value') || '';
     const studyModeCode = institutionCode?.getDataValue('value') || '';
+    const letterGrades = parseLetterGrades(letterGradesSetting?.getDataValue('value'));
+    const usesLiteralGrades = !!(assignment as any).periodGradeSubject?.subject?.usesLiteralGrades;
 
     // Withdrawn students only appear in the sheet of the term(s) that
     // officially finished before their withdrawal — same cutoff as the
@@ -2542,9 +2546,11 @@ export const exportGradesExcelOficial = async (req: Request, res: Response) => {
           const q = studentQuals.find((sq: any) => sq.evaluationPlanId === plan.id);
           if (q) {
             const hasRem = q.remedialScore != null && Number(q.remedialScore) > 0;
-            const effectiveScore = q.isAbsent ? 0 : (hasRem ? Number(q.remedialScore) : Number(q.score));
+            // The official scale starts at 01: any entered grade - NP included - contributes at least 01.
+            const effectiveScore = contributionScore(q);
             if (q.isAbsent) {
-              notCell.value = 'NP';
+              // The official acta only carries numeric grades (01-20): an NP is written as 01.
+              notCell.value = 1;
               evaluationStats[idx].absent += 1;
               evaluationStats[idx].failed += 1;
             } else {
@@ -2592,8 +2598,9 @@ export const exportGradesExcelOficial = async (req: Request, res: Response) => {
       if (isFilled && inscription) {
         const typedGrade = typedLapso.get(overrideKey(insSub?.id, termId as number));
         const finalGrade = typedGrade ? typedGrade.score : roundFinalGrade(rowTotal);
-        defCell.value = finalGrade;
-        defCell.numFmt = '00';
+        // Literal-grade subjects (A, B, C...) print their DEF as a letter, same as the boletin.
+        defCell.value = usesLiteralGrades ? numericToLetter(finalGrade, letterGrades) : finalGrade;
+        if (!usesLiteralGrades) defCell.numFmt = '00';
         const hasAnyQualification = studentQuals.some((q: any) => evaluationPlans.some((plan: any) => q.evaluationPlanId === plan.id));
         const hasAbsentQualification = studentQuals.some((q: any) => evaluationPlans.some((plan: any) => q.evaluationPlanId === plan.id) && q.isAbsent);
         if (typedGrade) {

@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { contributionScore } from '@/services/gradeEvaluationService';
 import { Op } from 'sequelize';
 import ExcelJS from 'exceljs';
 import fs from 'fs';
@@ -447,9 +448,7 @@ export const getRevisionStudents = async (req: Request, res: Response) => {
         termIds.forEach(tid => { termScores[tid] = 0; });
 
         (insSub.qualifications || []).forEach((q: any) => {
-          if (q.isAbsent) return;
-          const score = q.remedialScore != null && Number(q.remedialScore) > 0
-            ? Number(q.remedialScore) : Number(q.score) || 0;
+          const score = contributionScore(q);
           const percentage = Number(q.evaluationPlan?.percentage) || 0;
           const termId = q.evaluationPlan?.termId;
           if (termId && termScores[termId] !== undefined) {

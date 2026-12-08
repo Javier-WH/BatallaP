@@ -258,14 +258,14 @@ describe('GradeCalculationService — pure functions', () => {
       expect(result).toEqual([{ termId: 1, score: 2 }]);
     });
 
-    it('ignora qualifications con isAbsent=true', () => {
+    it('NP (isAbsent=true) contributes exactly 01 x weight, never the stored score', () => {
       const qualifications = [
         { isAbsent: true, score: 20, remedialScore: null, evaluationPlan: { percentage: 100, termId: 1 } },
       ];
       const result = GradeCalculationService.buildTermGradesWithFallback(
         [], qualifications, [], [1],
       );
-      expect(result).toEqual([{ termId: 1, score: 0 }]);
+      expect(result).toEqual([{ termId: 1, score: 1 }]);
     });
 
     it('usa remedialScore cuando > 0', () => {

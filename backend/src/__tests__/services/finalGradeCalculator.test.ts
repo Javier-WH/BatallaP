@@ -118,15 +118,15 @@ describe('FinalGradeCalculator', () => {
       expect(result.subjectResults[0].finalScore).toBeGreaterThanOrEqual(10);
     });
 
-    it('estudiante con NP (isAbsent=true) → esa materia no suma al rawScore', async () => {
+    it('estudiante con NP (isAbsent=true) → cada evaluacion aporta 01 x peso al rawScore', async () => {
       const { structure, term1, term2, inscription, insSub } = await setupInscriptionWithSubject('fgc2');
       await createQualification(insSub.id, structure.periodGradeSubject.id, structure.section.id, term1.id, 20, 100, true);
       await createQualification(insSub.id, structure.periodGradeSubject.id, structure.section.id, term2.id, 20, 100, true);
 
       const result = await FinalGradeCalculator.calculateForInscription(inscription.id);
 
-      expect(result.subjectResults[0].rawScore).toBe(0); // no sumó nada
-      expect(result.subjectResults[0].finalScore).toBe(1); // MIN_FINAL_GRADE
+      expect(result.subjectResults[0].rawScore).toBe(1); // promedio entre lapsos: cada NP al 100% aporta 01
+      expect(result.subjectResults[0].finalScore).toBe(1); // promedio de lapsos 01 y 01
       expect(result.subjectResults[0].status).toBe('reprobada');
     });
 

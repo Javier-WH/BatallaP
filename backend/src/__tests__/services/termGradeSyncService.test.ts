@@ -176,7 +176,7 @@ describe('TermGradeSyncService', () => {
       expect(tg!.score).toBe(12); // usa remedialScore
     });
 
-    it('ignora qualifications con isAbsent=true', async () => {
+    it('NP (isAbsent=true) contributes 01, never the stored score', async () => {
       const structure = await createAcademicStructure();
       const term = await createTestTerm(structure.period.id, { order: 1 });
       const { person } = await createTestUser({ username: 'student5' });
@@ -210,7 +210,7 @@ describe('TermGradeSyncService', () => {
       const tg = await SubjectTermGrade.findOne({
         where: { inscriptionSubjectId: insSub.id, termId: term.id },
       });
-      expect(tg!.score).toBe(1); // MIN_FINAL_GRADE, no sumó nada
+      expect(tg!.score).toBe(1); // NP contributes exactly 01 x 100% - the entered grade floors at 01
     });
 
     it('actualiza registros existentes (upsert)', async () => {

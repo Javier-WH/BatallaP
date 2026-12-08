@@ -1515,14 +1515,11 @@ const ManageGrades: React.FC = () => {
                               evaluationPlan.forEach(item => {
                                 const q = studentQuals.find((sq: Qualification) => sq.evaluationPlanId === item.id && matchesSelectedTerm(sq));
                                 if (q) {
-                                  if (q.isAbsent) {
-                                    // absent counts as 0
-                                    hasAnyScore = true;
-                                  } else {
-                                    const effectiveScore = q.remedialScore != null && q.remedialScore > 0 ? q.remedialScore : q.score;
-                                    rowTotal += (Number(effectiveScore) * Number(item.percentage)) / 100;
-                                    hasAnyScore = true;
-                                  }
+                                  // The official scale starts at 01: any entered grade - NP included -
+                                  // contributes at least 01. Only truly empty cells contribute nothing.
+                                  const effectiveScore = q.remedialScore != null && q.remedialScore > 0 ? q.remedialScore : q.score;
+                                  rowTotal += (Math.max(1, Number(effectiveScore) || 0) * Number(item.percentage)) / 100;
+                                  hasAnyScore = true;
                                 }
                               });
                               // Minimum final grade is 01 — even if all evaluations are 0/absent

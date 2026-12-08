@@ -21,7 +21,7 @@ import {
   sortSubjectsByOrder,
 } from './subjectOrderService';
 import { filterActiveGroupSubjects, filterActiveGroupSubjectsForTerm } from './subjectGroupService';
-import { resolveGradeStatus, roundGrade, roundFinalGrade, isPassingGrade } from './gradeEvaluationService';
+import { resolveGradeStatus, roundGrade, roundFinalGrade, isPassingGrade, contributionScore } from './gradeEvaluationService';
 import { TermGradeSyncService, overrideKey } from './termGradeSyncService';
 import { GradeCalculationService } from './gradeCalculationService';
 
@@ -296,10 +296,7 @@ export class FinalGradeCalculator {
         terms.forEach((t: Term) => { termScores[t.id] = 0; });
 
         (insSub.qualifications || []).forEach((q: any) => {
-          if (q.isAbsent) return;
-          const score = q.remedialScore != null && Number(q.remedialScore) > 0
-            ? Number(q.remedialScore)
-            : Number(q.score) || 0;
+          const score = contributionScore(q);
           const percentage = Number(q.evaluationPlan?.percentage) || 0;
           const termId = q.evaluationPlan?.termId;
           if (termId && termScores[termId] !== undefined) {
@@ -358,10 +355,7 @@ export class FinalGradeCalculator {
       terms.forEach((t: Term) => { termScores[t.id] = 0; });
 
       (insSub.qualifications || []).forEach((qualification: Qualification & { evaluationPlan?: EvaluationPlan | null }) => {
-        if ((qualification as any).isAbsent) return;
-        const score = (qualification as any).remedialScore != null && Number((qualification as any).remedialScore) > 0
-          ? Number((qualification as any).remedialScore)
-          : Number(qualification.score) || 0;
+        const score = contributionScore(qualification as any);
         const percentage = Number(qualification.evaluationPlan?.percentage) || 0;
         const termId = qualification.evaluationPlan?.termId;
 
@@ -373,10 +367,7 @@ export class FinalGradeCalculator {
       let totalRaw = 0;
       let totalCouncil = 0;
       (insSub.qualifications || []).forEach((q) => {
-        if ((q as any).isAbsent) return;
-        const s = (q as any).remedialScore != null && Number((q as any).remedialScore) > 0
-          ? Number((q as any).remedialScore)
-          : Number(q.score) || 0;
+        const s = contributionScore(q as any);
         const p = Number(q.evaluationPlan?.percentage) || 0;
         totalRaw += s * (p / 100);
       });

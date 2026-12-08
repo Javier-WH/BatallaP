@@ -43,6 +43,20 @@
   cambian `termId` o `percentage`.
 - Validación: suma de `%` por lapso suele validarse en UI/controller.
 
+### Regla del mínimo 01 por evaluación escrita
+
+La escala oficial es 01-20: en el acta no se puede escribir 0 ni dejar la casilla
+en blanco. Por eso **toda evaluación que tenga nota escrita aporta como mínimo 01**
+a la ponderación del lapso, incluido el NP (que es lo que guarda el sistema cuando
+el profesor escribe 0: `score=0` + `isAbsent=true`). Un NP aporta exactamente
+01 x peso, sin importar lo que haya en la columna `score`. Las casillas **vacías**
+(sin fila de calificación) no aportan nada: la nota no existe todavía, y si al
+cierre del lapso algo no cuadra por una casilla vacía, es trabajo pendiente del
+profesor. La regla vive en `contributionScore` (`gradeEvaluationService`) y la
+usan por igual el sync de lapsos, el acta de notas, el consejo de curso, la revisión
+y las columnas Total de las pantallas de calificaciones. En el acta el NP se
+imprime como `01` y su `%` es el peso x 01, consistente con el DEF.
+
 ## Paso 3: Registro de notas (Profesor)
 
 - `GET /api/evaluation/students/:assignmentId`

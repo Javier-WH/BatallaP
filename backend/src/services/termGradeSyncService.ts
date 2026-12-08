@@ -11,7 +11,7 @@ import {
   SchoolPeriod,
   Setting,
 } from '@/models/index';
-import { roundFinalGrade, MIN_FINAL_GRADE } from './gradeEvaluationService';
+import { roundFinalGrade, MIN_FINAL_GRADE, contributionScore } from './gradeEvaluationService';
 
 /** Business-rule failure of an override operation; `status` is the HTTP code the controller answers with. */
 export class TermOverrideError extends Error {
@@ -192,10 +192,7 @@ export class TermGradeSyncService {
     terms.forEach((t) => { termScores[t.id] = 0; });
 
     (insSub.qualifications || []).forEach((q: any) => {
-      if (q.isAbsent) return;
-      const score = q.remedialScore != null && Number(q.remedialScore) > 0
-        ? Number(q.remedialScore)
-        : Number(q.score) || 0;
+      const score = contributionScore(q);
       const percentage = Number(q.evaluationPlan?.percentage) || 0;
       const termId = q.evaluationPlan?.termId;
       if (termId && termScores[termId] !== undefined) {

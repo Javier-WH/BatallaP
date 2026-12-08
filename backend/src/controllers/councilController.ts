@@ -17,7 +17,7 @@ import {
   SchoolPeriod
 } from '@/models/index';
 import { TermGradeSyncService, overrideKey } from '@/services/termGradeSyncService';
-import { MIN_FINAL_GRADE } from '@/services/gradeEvaluationService';
+import { MIN_FINAL_GRADE, contributionScore } from '@/services/gradeEvaluationService';
 import {
   getSubjectOrderMap,
   getSubjectIncludeInAverageMap,
@@ -173,10 +173,7 @@ export const getCouncilData = async (req: Request, res: Response) => {
           return (subject?.qualifications || [])
             .filter((q: any) => q.evaluationPlan?.termId === termId)
             .reduce((acc: number, q: any) => {
-              if (q.isAbsent) return acc;
-              const score = q.remedialScore != null && Number(q.remedialScore) > 0
-                ? Number(q.remedialScore)
-                : Number(q.score) || 0;
+              const score = contributionScore(q);
               const percentage = Number(q.evaluationPlan?.percentage) || 0;
               return acc + (score * (percentage / 100));
             }, 0);
