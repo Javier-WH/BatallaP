@@ -1,6 +1,6 @@
 {
   "name": "batalla-project-production",
-  "version": "1.0.61",
+  "version": "1.0.62",
   "description": "BatallaProject Fullstack Standalone Build for Netcup",
   "main": "server.js",
   "scripts": {
