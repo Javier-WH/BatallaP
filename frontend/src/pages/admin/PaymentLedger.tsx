@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef, forwardRef } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Dropdown, Modal, Tooltip, type MenuProps } from 'antd';
 import DiscountsModal from './components/DiscountsModal';
 import {
@@ -179,164 +179,181 @@ function MonthCell({ paid, charged, month, months, onClick, isOpen, forceStatus,
 /** Row actions: the payment corrections plus editing its free-text note. */
 type RowAction = CorrectionMode | 'note';
 
-const fmt2 = (n: number) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-/** Hover/focus link between debts and payments: the rows tied to the hovered one light up, the rest dim. */
+/**
+ * Hover link between a block's debts and payments: hovering a debt lights up the payments that settled it
+ * (and dims the rest), and hovering a payment lights up the debts it covered.
+ */
 type LinkState = 'linked' | 'dim' | null;
-const linkCls = (s: LinkState) => s === 'linked' ? 'bg-[#EAF1FC] shadow-[inset_3px_0_0_#2F5EA8]' : s === 'dim' ? 'opacity-45' : '';
+type LinkActive = { kind: 'debt' | 'payment'; id: number } | null;
 
-/** One registered payment, compact: identity line with every action visible, what it covered, and the amount. */
-const TransactionRow = forwardRef<HTMLDivElement, {
-  txn: any; index?: number; onCorrect?: (mode: RowAction) => void;
-  /** Charges shown in the enclosing block: allocations outside it are flagged as "also covered other debts". */
-  bucketChargeIds?: Set<number>;
+function bucketLinks(data: { charges?: any[]; payments?: any[] } | undefined, active: LinkActive): { debt: (id: number) => LinkState; pay: (id: number) => LinkState } {
+  const none = { debt: () => null, pay: () => null };
+  if (!active || !data) return none;
+  const payments = data.payments ?? [];
+  const idsOf = (p: any): number[] => (p.allocations ?? []).length ? p.allocations.map((a: any) => a.chargeId) : (p.chargeId ? [p.chargeId] : []);
+  // Ids are unique across blocks: a hover that started in another block must not dim this one.
+  const belongs = active.kind === 'debt' ? (data.charges ?? []).some((c: any) => c.id === active.id) : payments.some((p: any) => p.id === active.id);
+  if (!belongs) return none;
+  const debts = active.kind === 'debt' ? new Set([active.id]) : new Set(idsOf(payments.find((p: any) => p.id === active.id)));
+  const pays = active.kind === 'payment' ? new Set([active.id]) : new Set(payments.filter((p: any) => idsOf(p).includes(active.id)).map((p: any) => p.id));
+  return { debt: id => debts.has(id) ? 'linked' : 'dim', pay: id => pays.has(id) ? 'linked' : 'dim' };
+}
+
+const hoverHandlers = (setActive: (a: LinkActive) => void, kind: 'debt' | 'payment', id: number): React.HTMLAttributes<HTMLDivElement> => ({
+  onMouseEnter: () => setActive({ kind, id }),
+  onMouseLeave: () => setActive(null),
+  onFocus: () => setActive({ kind, id }),
+  onBlur: (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setActive(null); },
+});
+
+const linkedCls = (s: LinkState) => s === 'linked' ? 'shadow-[inset_3px_0_0_#2F5EA8]' : s === 'dim' ? 'opacity-45' : '';
+
+function TransactionRow({ txn, index, onCorrect, bucketChargeIds, link = null, hoverProps }: {
+  txn: any; index: number; onCorrect?: (mode: RowAction) => void;
   link?: LinkState;
   hoverProps?: React.HTMLAttributes<HTMLDivElement>;
-}>(function TransactionRow({ txn, onCorrect, bucketChargeIds, link = null, hoverProps }, ref) {
+  /** Charges shown in the enclosing block: allocations outside it are flagged as "also covered other debts". */
+  bucketChargeIds?: Set<number>;
+}) {
   const Icon = METHOD_ICON[txn.method] || Hash;
   const allocs: any[] = txn.allocations ?? [];
   const isOutside = (a: any) => !!bucketChargeIds && bucketChargeIds.size > 0 && !bucketChargeIds.has(a.chargeId);
   const ownAllocs = allocs.filter(a => !isOutside(a));
   const otherAllocs = allocs.filter(isOutside);
-  const shared = txn.sharedWith?.length > 0;
-  const where = txn.bank || txn.account;
-
-  const allocLabel = (a: any) => (
-    <>
-      {a.charge?.description ?? 'Deuda'}
+  const renderAlloc = (a: any, i: number) => (
+    <span key={i} className="block truncate">
+      → {Number(a.amount).toFixed(2)} {a.charge?.currency ?? '—'}
+      {a.charge?.description ? ` · ${a.charge.description}` : ''}
       {/* A bare "Mensualidad" is ambiguous: disambiguate with the month it settles. */}
       {a.charge?.month && !(a.charge?.description ?? '').includes(MONTH_FULL[a.charge.month] ?? '\0') && !(a.charge?.description ?? '').includes(a.charge.month)
         ? ` (${MONTH_FULL[a.charge.month] ?? a.charge.month})` : ''}
       {a.atPar ? ' · a la par' : ''}
       {Number(a.bonus) > 0.005 && (
-        <span className="text-[#0F7A45]"> · incl. {fmt2(Number(a.bonus))} {a.charge?.currency ?? ''} de descuento{a.currencyDiscount?.name ? ` (${a.currencyDiscount.name})` : ''}</span>
+        <span className="text-[#0F7A45]"> · incl. {Number(a.bonus).toFixed(2)} {a.charge?.currency ?? ''} de descuento{a.currencyDiscount?.name ? ` (${a.currencyDiscount.name})` : ''}</span>
       )}
-    </>
+    </span>
   );
-
-  // Conversion shown under an amount: the equivalent in the debt's currency, or the bolívares.
-  const conv = (p: any) => p.currency === 'VES'
-    ? (p.equivalent != null && p.equivalentCurrency && p.equivalentCurrency !== p.currency
-        ? `= ${fmt2(Number(p.equivalent))} ${p.equivalentCurrency}${p.atPar ? ' · a la par' : ''}` : null)
-    : (p.currency !== 'USD' && p.amountVES != null ? `Bs. ${Number(p.amountVES).toLocaleString('es-VE')}` : null);
-
-  let sharedTotal: string | null = null;
-  if (shared) {
-    const parts = [{ amount: txn.amount, currency: txn.currency, amountVES: txn.amountVES, equivalent: txn.equivalent, equivalentCurrency: txn.equivalentCurrency }, ...txn.sharedWith];
-    const total = parts.reduce((s: number, p: any) => s + Number(p.amount), 0);
-    const totalVES = parts.every(p => p.amountVES != null) ? parts.reduce((s: number, p: any) => s + Number(p.amountVES), 0) : null;
-    const equivCurrencies = [...new Set(parts.filter(p => p.equivalent != null && p.equivalentCurrency && p.equivalentCurrency !== p.currency).map(p => p.equivalentCurrency))];
-    const totalEquiv = equivCurrencies.length === 1
-      ? parts.reduce((s: number, p: any) => s + (p.equivalentCurrency === equivCurrencies[0] ? Number(p.equivalent ?? 0) : 0), 0)
-      : null;
-    const totalConv = txn.currency === 'VES'
-      ? (totalEquiv != null ? `= ${fmt2(totalEquiv)} ${equivCurrencies[0]}` : null)
-      : (txn.currency !== 'USD' && totalVES != null ? `Bs. ${totalVES.toLocaleString('es-VE')}` : null);
-    sharedTotal = `Pago total ${fmt2(total)} ${txn.currency}${totalConv ? ` (${totalConv})` : ''}`;
-  }
-
-  const ownConv = conv(txn);
-  const showEquivGreen = txn.currency !== 'VES' && txn.equivalent != null && txn.equivalentCurrency && txn.equivalentCurrency !== txn.currency;
-
   return (
-    <div ref={ref} tabIndex={0} {...hoverProps}
-      className={`group px-3 py-2 border-t border-[#E4E6EB] first:border-t-0 bg-white transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F5EA8] ${linkCls(link)}`}>
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-        <span className="font-mono text-xs font-bold text-[#8B909A]">#{txn.id}</span>
-        <span className="text-sm font-semibold tabular-nums text-[#14181F]">{txn.paymentDate ? new Date(txn.paymentDate).toLocaleDateString('en-GB') : '—'}</span>
-        <span className="inline-flex items-center gap-1 text-xs text-[#4B5563]">
-          <Icon size={12} className="text-[#5B6472]" />
-          {METHODS.find(m => m.value === txn.method)?.label ?? txn.method}
-          {where ? <span className="text-[#6B7280]"> · {where}</span> : null}
-        </span>
-        {txn.reference && (
-          <span className="font-mono font-bold text-[13px] tracking-wide text-[#8A3B00] bg-[#FFF1C2] border border-[#F0C75E] px-1.5 leading-5" title="Referencia del pago">{txn.reference}</span>
-        )}
-        {txn.registeredBy && (
-          <span className="text-[11px] text-[#6B7280]" title="Pago registrado por este administrador">Registró {txn.registeredBy.firstName} {txn.registeredBy.lastName}</span>
-        )}
-        {onCorrect && (
-          <div className="ml-auto flex items-center gap-0.5 opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-            <button onClick={() => onCorrect('note')} className="p-1 text-[#8A6A00] hover:bg-[#FFF1C2]" title={txn.notes ? 'Editar la nota del pago' : 'Agregar una nota al pago'}>
-              <StickyNote size={14} />
-            </button>
-            <button onClick={() => onCorrect('move')} className="p-1 text-[#2F5EA8] hover:bg-[#DCE5F7]" title="Cambiar de estudiante (se cargó al estudiante equivocado)">
-              <ArrowRightLeft size={14} />
-            </button>
-            <button onClick={() => onCorrect('destination')} className="p-1 text-[#8A5A00] hover:bg-[#F8EBCF]" title="Cambiar destino (p. ej. de mensualidades a uniformes)">
-              <Shirt size={14} />
-            </button>
-            <button onClick={() => onCorrect('reshare')} className="p-1 text-[#6B4FA1] hover:bg-[#E9E2F5]" title="Cambiar reparto: compartir el pago entre estudiantes o ajustar las partes">
-              <Users size={14} />
-            </button>
-            <button onClick={() => onCorrect('delete')} className="p-1 text-[#C0453A] hover:bg-[#FBE3E0]" title="Eliminar pago">
-              <Trash2 size={14} />
-            </button>
-          </div>
-        )}
+    <div {...hoverProps} tabIndex={hoverProps ? 0 : undefined}
+      className={`group flex flex-wrap items-stretch text-sm transition-colors outline-none ${link === 'linked' ? 'bg-[#EAF1FC]' : index % 2 === 1 ? 'bg-[#F4F5F8]' : 'bg-white'} ${linkedCls(link)}`}>
+      <div className="w-9 shrink-0 border-r border-[#E4E6EB] flex items-center justify-center py-2">
+        <Icon size={13} className="text-[#5B6472]" />
       </div>
-
-      <div className="mt-1 flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-        <div className="min-w-0 flex-1 basis-52 text-xs text-[#374151]">
-          {ownAllocs.length > 0 && (
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4" title="Reparto del pago entre las deudas">
-              {ownAllocs.map((a, i) => (
-                <div key={i} className="contents">
-                  <span className="break-words">{allocLabel(a)}</span>
-                  <span className="tabular-nums text-right text-[#5B6472]">{fmt2(Number(a.amount))} {a.charge?.currency ?? '—'}</span>
-                </div>
+      <div className="w-24 shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 text-[#6B7280] tabular-nums text-xs py-2">
+        {txn.paymentDate ? new Date(txn.paymentDate).toLocaleDateString('en-GB') : '—'}
+      </div>
+      <div className="flex-1 @[800px]:flex-none min-w-[110px] @[800px]:w-32 @[800px]:shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 py-2 text-xs">
+        {METHODS.find(m => m.value === txn.method)?.label ?? txn.method}
+      </div>
+      <div className="order-5 @[800px]:order-none flex-1 basis-40 min-w-0 @[800px]:flex-none @[800px]:w-36 @[800px]:shrink-0 border-r border-[#E4E6EB] flex flex-col justify-center px-2.5 py-2 tabular-nums font-medium text-[#0F7A45]">
+        {txn.sharedWith?.length > 0 ? (() => {
+          // Shared payment: the operation total on top, this student's share
+          // below, then every other student's share — each with its conversion.
+          const conv = (p: any) => p.currency === 'VES'
+            ? (p.equivalent != null && p.equivalentCurrency && p.equivalentCurrency !== p.currency
+                ? `= ${Number(p.equivalent).toFixed(2)} ${p.equivalentCurrency}${p.atPar ? ' · a la par' : ''}` : null)
+            : (p.amountVES != null ? `Bs. ${Number(p.amountVES).toLocaleString('es-VE')}` : null);
+          const parts = [{ amount: txn.amount, currency: txn.currency, amountVES: txn.amountVES, equivalent: txn.equivalent, equivalentCurrency: txn.equivalentCurrency }, ...txn.sharedWith];
+          const total = parts.reduce((s: number, p: any) => s + Number(p.amount), 0);
+          const totalVES = parts.every(p => p.amountVES != null) ? parts.reduce((s: number, p: any) => s + Number(p.amountVES), 0) : null;
+          const equivCurrencies = [...new Set(parts.filter(p => p.equivalent != null && p.equivalentCurrency && p.equivalentCurrency !== p.currency).map(p => p.equivalentCurrency))];
+          const totalEquiv = equivCurrencies.length === 1
+            ? parts.reduce((s: number, p: any) => s + (p.equivalentCurrency === equivCurrencies[0] ? Number(p.equivalent ?? 0) : 0), 0)
+            : null;
+          const totalConv = txn.currency === 'VES'
+            ? (totalEquiv != null ? `= ${totalEquiv.toFixed(2)} ${equivCurrencies[0]}` : null)
+            : (totalVES != null ? `Bs. ${totalVES.toLocaleString('es-VE')}` : null);
+          const ownConv = conv(txn);
+          return (
+            <>
+              <span title="Total del pago compartido (una sola operación repartida entre varios estudiantes)">
+                Total: {total.toFixed(2)} {txn.currency}
+                {totalConv && <span className="text-[10px] font-normal text-[#9CA3AF]"> ({totalConv})</span>}
+              </span>
+              <span className="text-[10px] font-semibold text-[#374151] tabular-nums" title="Parte adjudicada a este estudiante">
+                Este estudiante: {Number(txn.amount).toFixed(2)} {txn.currency}{ownConv ? ` (${ownConv})` : ''}
+              </span>
+              {txn.sharedWith.map((o: any) => (
+                <span key={o.paymentId} className="text-[10px] font-semibold text-[#2F5EA8] leading-tight" title="Parte adjudicada a otro estudiante de este mismo pago">
+                  {o.name}: {Number(o.amount).toFixed(2)} {o.currency}{conv(o) ? ` (${conv(o)})` : ''}
+                </span>
               ))}
-            </div>
-          )}
-          {otherAllocs.length > 0 && (
-            <div className="mt-1 pt-1 border-t border-dashed border-[#C9CED6] text-[11px]">
-              <div className="font-semibold text-[#8A5A00]">Este pago también cubrió otras deudas (en otro bloque):</div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 text-[#8B909A]">
-                {otherAllocs.map((a, i) => (
-                  <div key={i} className="contents">
-                    <span className="break-words">{allocLabel(a)}</span>
-                    <span className="tabular-nums text-right">{fmt2(Number(a.amount))} {a.charge?.currency ?? '—'}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-        <div className="shrink-0 text-right leading-tight">
-          <div className="text-lg font-bold tracking-tight tabular-nums text-[#0F7A45]" title={shared ? 'Parte de este estudiante' : undefined}>
-            {fmt2(Number(txn.amount))} {txn.currency}
-          </div>
-          {ownConv && <div className="text-[11px] tabular-nums text-[#6B7280]">{ownConv}</div>}
-          {showEquivGreen && (
-            <div className="text-[11px] font-semibold tabular-nums text-[#1A7A3E]" title={txn.atPar ? 'Dólares acreditados 1:1 contra una deuda en euros' : 'Equivalente total en la moneda de la deuda, a la tasa de la fecha del pago'}>
-              = {fmt2(Number(txn.equivalent))} {txn.equivalentCurrency}{txn.atPar ? ' · a la par' : ''}
-            </div>
-          )}
-          {sharedTotal && <div className="text-[11px] tabular-nums text-[#6B7280]" title="Total del pago compartido (una sola operación repartida entre varios estudiantes)">{sharedTotal}</div>}
-        </div>
+            </>
+          );
+        })() : (
+          <>
+            {Number(txn.amount).toFixed(2)} {txn.currency}
+            {txn.currency === 'VES' && txn.amountVES != null && (
+              <span className="text-[10px] font-normal text-[#9CA3AF] tabular-nums">
+                Bs. {Number(txn.amountVES).toLocaleString('es-VE')}
+                {txn.equivalent != null && txn.equivalentCurrency && txn.equivalentCurrency !== txn.currency && (
+                  <span title="Equivalente total en la moneda de la deuda, a la tasa de la fecha del pago"> ({Number(txn.equivalent).toFixed(2)} {txn.equivalentCurrency})</span>
+                )}
+              </span>
+            )}
+            {txn.currency !== 'VES' && txn.equivalent != null && txn.equivalentCurrency && txn.equivalentCurrency !== txn.currency && (
+              <span className="text-[10px] font-semibold text-[#1A7A3E] tabular-nums" title={txn.atPar ? 'Dólares acreditados 1:1 contra una deuda en euros' : 'Equivalente total en la moneda de la deuda, a la tasa de la fecha del pago'}>
+                = {Number(txn.equivalent).toFixed(2)} {txn.equivalentCurrency}{txn.atPar ? ' · a la par' : ''}
+              </span>
+            )}
+          </>
+        )}
+        {allocs.length > 0 && (
+          <span className="text-[10px] font-normal text-[#5B6472] tabular-nums leading-tight" title="Reparto del pago entre las deudas">
+            {ownAllocs.map(renderAlloc)}
+            {otherAllocs.length > 0 && (
+              <span className="block mt-0.5 pt-0.5 border-t border-dashed border-[#C9CED6]">
+                <span className="block font-semibold text-[#8A5A00] whitespace-normal">
+                  Este pago también cubrió otras deudas (en otro bloque):
+                </span>
+                <span className="block text-[#8B909A]">{otherAllocs.map(renderAlloc)}</span>
+              </span>
+            )}
+          </span>
+        )}
       </div>
-
-      {shared && (
-        <div className="mt-1 flex flex-wrap gap-1">
-          {txn.sharedWith.map((o: any) => (
-            <span key={o.paymentId} title="Parte adjudicada a otro estudiante de este mismo pago"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E8EEFC] text-[#1F4FD8] text-[11px] font-semibold">
-              <Users size={11} />
-              Compartido con {o.name} · {fmt2(Number(o.amount))} {o.currency}{conv(o) ? ` (${conv(o)})` : ''}
-            </span>
-          ))}
+      <div className={`order-7 @[800px]:order-none w-full @[800px]:w-44 shrink-0 border-r border-[#E4E6EB] ${txn.reference || txn.bank || txn.account ? 'flex' : 'hidden @[800px]:flex'} flex-col justify-center px-2.5 text-xs text-[#6B7280] py-2 min-w-0`}>
+        {txn.reference
+          ? <span className="font-mono font-bold text-sm tracking-wide text-[#8A3B00] bg-[#FFF1C2] border border-[#F0C75E] px-1.5 py-0.5 self-start truncate max-w-full" title="Referencia del pago">{txn.reference}</span>
+          : <span className="font-mono truncate">—</span>}
+        {(txn.bank || txn.account) && <span className="text-[10px] truncate" title={txn.bank || txn.account}>{txn.bank || txn.account}</span>}
+      </div>
+      <div className="order-6 @[800px]:order-none w-36 @[800px]:w-44 shrink-0 border-r border-[#E4E6EB] flex items-center px-2.5 text-xs text-[#4B5563] py-2 min-w-0">
+        <span className="truncate" title={txn.registeredBy ? 'Pago registrado por este administrador' : 'Sin registro de quién lo cargó'}>
+          {txn.registeredBy ? `${txn.registeredBy.firstName} ${txn.registeredBy.lastName}` : '—'}
+        </span>
+      </div>
+      <div className="order-4 @[800px]:order-none @[800px]:flex-1 shrink-0 flex items-center justify-end @[800px]:justify-start gap-1 px-2.5 text-xs font-mono text-[#B7BBC3] py-2">
+      <span className="mr-auto">#{txn.id}</span>
+      {onCorrect && (
+        <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
+          <button onClick={() => onCorrect('note')} className="p-1 text-[#8A6A00] hover:bg-[#FFF1C2]" title={txn.notes ? 'Editar la nota del pago' : 'Agregar una nota al pago'}>
+            <StickyNote size={14} />
+          </button>
+          <button onClick={() => onCorrect('move')} className="p-1 text-[#2F5EA8] hover:bg-[#DCE5F7]" title="Cambiar de estudiante (se cargó al estudiante equivocado)">
+            <ArrowRightLeft size={14} />
+          </button>
+          <button onClick={() => onCorrect('destination')} className="p-1 text-[#8A5A00] hover:bg-[#F8EBCF]" title="Cambiar destino (p. ej. de mensualidades a uniformes)">
+            <Shirt size={14} />
+          </button>
+          <button onClick={() => onCorrect('reshare')} className="p-1 text-[#6B4FA1] hover:bg-[#E9E2F5]" title="Cambiar reparto: compartir el pago entre estudiantes o ajustar las partes">
+            <Users size={14} />
+          </button>
+          <button onClick={() => onCorrect('delete')} className="p-1 text-[#C0453A] hover:bg-[#FBE3E0]" title="Eliminar pago">
+            <Trash2 size={14} />
+          </button>
         </div>
       )}
-
+      </div>
       {txn.notes && (
-        <div className="mt-1.5 flex items-start gap-1.5 px-2.5 py-1 text-xs text-[#6B4F00] bg-[#FFFBEA] border border-[#F0E3B0]" title="Nota del pago">
+        <div className="order-last w-full basis-full flex items-start gap-1.5 px-3 py-1.5 text-xs text-[#6B4F00] bg-[#FFFBEA] border-t border-[#F0E3B0]" title="Nota del pago">
           <StickyNote size={12} className="shrink-0 mt-0.5" />
           <span className="whitespace-pre-wrap break-words min-w-0">{txn.notes}</span>
         </div>
       )}
     </div>
   );
-});
+}
 
 // ── Collaborations (occasional collections, apart from the debt) ──
 
@@ -541,12 +558,15 @@ function pendingOf(data?: { totalCharged?: number; totalPaid?: number; byCurrenc
 /** PENDIENTE / SALDADO tag shown on every debt section header. */
 function StateChip({ pending, charged }: { pending: number; charged: number }) {
   if (pending > 0.005) {
-    return <span className="inline-flex items-center px-2 py-px rounded-full text-[11px] font-bold bg-[#FFF1D6] text-[#8A5A00]">Pendiente</span>;
+    return <span className="text-[10px] font-bold tracking-wide px-1.5 py-0.5 bg-[#B42318] text-white">PENDIENTE</span>;
   }
   return charged > 0
-    ? <span className="inline-flex items-center px-2 py-px rounded-full text-[11px] font-bold bg-[#E3F4EA] text-[#0F7A45]">Saldado</span>
+    ? <span className="text-[10px] font-bold tracking-wide px-1.5 py-0.5 bg-[#0F7A45] text-white">SALDADO</span>
     : null;
 }
+
+/** Emphasized "Falta X" amount: the one number the user is looking for. */
+const MISSING_CLS = 'text-sm text-[#B42318] bg-[#FDECEA] border border-[#F2B8B2] px-2 py-0.5';
 
 /** Sub-section divider inside a debt block ("Deudas" / "Pagos registrados"). */
 function SubsectionLabel({ children }: { children: React.ReactNode }) {
@@ -554,187 +574,6 @@ function SubsectionLabel({ children }: { children: React.ReactNode }) {
     <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#5B6472] bg-[#EEF0F4] border-y border-[#DBDEE4]">
       {children}
     </div>
-  );
-}
-
-type BucketData = {
-  charges?: any[]; payments?: any[]; currency?: string | null;
-  totalCharged?: number; totalPaid?: number; totalDiscount?: number;
-  byCurrency?: Record<string, { charged: number; paid: number }>;
-};
-
-/** Per-currency totals of a bucket, ready to print, plus the progress percentage. */
-function bucketSummary(data: BucketData | undefined, fallbackCurrency: string) {
-  const entries = Object.entries(data?.byCurrency ?? {});
-  // Debts in different currencies are never added together: one amount per currency.
-  const rows = entries.length
-    ? entries.map(([currency, v]) => ({ currency, charged: v.charged, paid: v.paid }))
-    : [{ currency: data?.currency ?? fallbackCurrency, charged: data?.totalCharged ?? 0, paid: data?.totalPaid ?? 0 }];
-  const join = (pick: (r: typeof rows[number]) => number, only?: (r: typeof rows[number]) => boolean) =>
-    rows.filter(r => !only || only(r)).map(r => `${fmt2(pick(r))} ${r.currency}`).join(' + ');
-  const charged = data?.totalCharged ?? 0;
-  const paid = data?.totalPaid ?? 0;
-  return {
-    paidText: join(r => r.paid),
-    chargedText: join(r => r.charged),
-    missingText: join(r => Math.max(r.charged - r.paid, 0), r => r.charged - r.paid > 0.005),
-    overflowText: rows.length === 1 && rows[0].paid - rows[0].charged > 0.005 ? `${fmt2(rows[0].paid - rows[0].charged)} ${rows[0].currency}` : '',
-    pct: charged > 0 ? Math.min(Math.round((paid / charged) * 100), 100) : 0,
-  };
-}
-
-/** Title, state, add-payment button and progress bar of one debt block. */
-function DebtHeader({ title, data, fallbackCurrency, emptyNote, onAddPayment }: {
-  title: string; data: BucketData | undefined; fallbackCurrency: string;
-  /** Shown when the block has no charges at all. */
-  emptyNote?: React.ReactNode;
-  onAddPayment: () => void;
-}) {
-  const s = bucketSummary(data, fallbackCurrency);
-  const charged = data?.totalCharged ?? 0;
-  const paid = data?.totalPaid ?? 0;
-  const pendingTotal = pendingOf(data);
-  const hasPending = pendingTotal > 0.005;
-  return (
-    <div className={`px-3 py-2 border-b border-[#E4E6EB] ${hasPending ? 'bg-[#FFF8F6]' : charged > 0 ? 'bg-[#F4FAF6]' : ''}`}>
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-sm font-bold text-[#14181F] uppercase tracking-wide">{title}</span>
-        <StateChip pending={pendingTotal} charged={charged} />
-        <button type="button" onClick={onAddPayment}
-          className="ml-auto inline-flex items-center gap-1 h-7 px-3 text-xs font-semibold text-white bg-[#2F5EA8] hover:bg-[#284F8E]">
-          <Plus size={13} /> Agregar pago
-        </button>
-      </div>
-      {charged > 0 && (
-        <div className="mt-1.5 h-2 rounded-full bg-[#E4E8F0] overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={s.pct}>
-          <div className={`h-full rounded-full ${hasPending ? 'bg-[#2F5EA8]' : 'bg-[#0F7A45]'}`} style={{ width: `${s.pct}%` }} />
-        </div>
-      )}
-      {(charged > 0 || paid > 0) && (
-        <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <span className="text-xs font-semibold text-[#0F7A45]">
-            Pagado {s.paidText}
-            {charged > 0 && <span className="font-normal text-[#6B7280]"> de {s.chargedText}</span>}
-            {(data?.totalDiscount ?? 0) > 0 && <span className="ml-2 font-normal">Descuento -{fmt2(data!.totalDiscount ?? 0)} {data?.currency ?? fallbackCurrency}</span>}
-            {s.overflowText && <span className="ml-2 font-semibold text-[#2F5EA8]">Excedente {s.overflowText}</span>}
-          </span>
-          {hasPending && (
-            <span className="ml-auto text-sm font-bold text-[#B42318] bg-[#FDECEA] border border-[#F2B8B2] px-2 py-px">Falta {s.missingText}</span>
-          )}
-        </div>
-      )}
-      {charged === 0 && emptyNote && <div className="mt-1 text-xs text-[#8A5A00]">{emptyNote}</div>}
-    </div>
-  );
-}
-
-/**
- * Debts and payments of one block. Hovering (or focusing) a debt lights up the payments that settled it
- * and dims the rest, and vice versa; the "#id" chips on a debt jump to its payments.
- */
-function BucketBody({ data, onChanged, onPay, onCorrectPayment, emptyPaymentsText }: {
-  data: BucketData; onChanged: () => void; onPay: () => void;
-  onCorrectPayment: (txn: any, mode: RowAction) => void;
-  emptyPaymentsText?: string;
-}) {
-  const [active, setActive] = useState<{ kind: 'debt' | 'payment'; id: number } | null>(null);
-  const payRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const paidBy = chargePaidBy(data);
-  const payments = data.payments ?? [];
-  const chargeIds = new Set((data.charges ?? []).map((c: any) => c.id));
-
-  const { debtPayments, paymentDebts } = useMemo(() => {
-    const debtPayments = new Map<number, number[]>();
-    const paymentDebts = new Map<number, Set<number>>();
-    for (const p of payments) {
-      const ids = (p.allocations ?? []).length ? p.allocations.map((a: any) => a.chargeId) : (p.chargeId ? [p.chargeId] : []);
-      paymentDebts.set(p.id, new Set(ids));
-      for (const cid of ids) debtPayments.set(cid, [...(debtPayments.get(cid) ?? []).filter(x => x !== p.id), p.id]);
-    }
-    return { debtPayments, paymentDebts };
-  }, [payments]);
-
-  const linkedDebts = active?.kind === 'payment' ? paymentDebts.get(active.id) ?? new Set<number>()
-    : active?.kind === 'debt' ? new Set([active.id]) : null;
-  const linkedPays = active?.kind === 'debt' ? new Set(debtPayments.get(active.id) ?? [])
-    : active?.kind === 'payment' ? new Set([active.id]) : null;
-  const stateOf = (set: Set<number> | null, id: number): LinkState => !set ? null : set.has(id) ? 'linked' : 'dim';
-  const hover = (kind: 'debt' | 'payment', id: number): React.HTMLAttributes<HTMLDivElement> => ({
-    onMouseEnter: () => setActive({ kind, id }),
-    onMouseLeave: () => setActive(null),
-    onFocus: () => setActive({ kind, id }),
-    onBlur: (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setActive(null); },
-  });
-  const jumpTo = (id: number) => {
-    const el = payRefs.current[id];
-    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    el?.focus({ preventScroll: true });
-  };
-
-  const cols = 'grid-cols-[minmax(0,1fr)_auto] @[560px]:grid-cols-[minmax(0,1.6fr)_120px_minmax(0,1.4fr)_auto]';
-  return (
-    <>
-      {data.charges?.length ? (
-        <div className="border-b border-[#E4E6EB] bg-white">
-          <SubsectionLabel>Deudas</SubsectionLabel>
-          {data.charges.map((c: any) => {
-            const net = Math.round((Number(c.amount) - Number(c.discountAmount ?? 0)) * 100) / 100;
-            const paid = Math.min(paidBy.get(c.id) ?? 0, net);
-            const pending = Math.max(net - paid, 0);
-            const isPending = pending > 0.005;
-            return (
-              <div key={c.id} tabIndex={0} {...hover('debt', c.id)}
-                className={`px-3 py-1.5 text-xs border-b border-[#F0F1F4] last:border-b-0 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F5EA8] ${isPending && !linkedDebts ? 'bg-[#FFF6DD]' : ''} ${linkCls(stateOf(linkedDebts, c.id))}`}>
-                <div className={`grid ${cols} items-center gap-x-3 gap-y-0.5`}>
-                  <span className={`break-words ${isPending ? 'font-semibold' : ''}`}>{c.description}</span>
-                  <span className="tabular-nums text-[#6B7280] text-right @[560px]:text-left">
-                    {c.discountAmount > 0 ? `${fmt2(Number(c.amount))} −${fmt2(Number(c.discountAmount))} = ` : ''}
-                    <b className="font-semibold text-[#14181F]">{fmt2(net)} {c.currency}</b>
-                  </span>
-                  <span className="col-span-2 @[560px]:col-span-1 flex flex-wrap items-center gap-x-2 tabular-nums">
-                    {isPending ? (
-                      <>
-                        {paid > 0.005 && <span className="text-[#0F7A45]">Pagado {fmt2(paid)}</span>}
-                        <b className="font-bold text-[#B42318]">Falta {fmt2(pending)} {c.currency}</b>
-                      </>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 font-semibold text-[#0F7A45]"><Check size={13} /> Pagado</span>
-                    )}
-                    {(debtPayments.get(c.id) ?? []).map(pid => (
-                      <button key={pid} type="button" onClick={() => jumpTo(pid)} title={`Ver el pago #${pid}`}
-                        className="font-mono text-[11px] text-[#2F5EA8] hover:underline">#{pid}</button>
-                    ))}
-                  </span>
-                  <span className="col-span-2 @[560px]:col-span-1 flex items-center justify-end gap-1">
-                    {isPending && (
-                      <button type="button" onClick={onPay}
-                        className="h-6 px-2.5 text-[11px] font-semibold text-white bg-[#2F5EA8] hover:bg-[#284F8E]">
-                        Pagar
-                      </button>
-                    )}
-                    <DeleteChargeButton charge={c} paid={paid} onChanged={onChanged} />
-                  </span>
-                </div>
-                {c.type === 'item' && <ChargeDeliveries charge={c} onChanged={onChanged} />}
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-      {payments.length ? (
-        <div>
-          <SubsectionLabel>Pagos registrados ({payments.length})</SubsectionLabel>
-          {payments.map((t: any, i: number) => (
-            <TransactionRow key={t.id} txn={t} index={i} onCorrect={(mode) => onCorrectPayment(t, mode)}
-              bucketChargeIds={chargeIds}
-              ref={el => { payRefs.current[t.id] = el; }}
-              link={stateOf(linkedPays, t.id)} hoverProps={hover('payment', t.id)} />
-          ))}
-        </div>
-      ) : emptyPaymentsText ? (
-        <p className="text-xs text-[#9CA3AF] py-3 px-3">{emptyPaymentsText}</p>
-      ) : null}
-    </>
   );
 }
 
@@ -747,30 +586,125 @@ function MonthDetail({ month, data, monthlyFee, onAddPayment, onCorrectPayment, 
   onChanged: () => void;
   label?: string;
 }) {
+  const paid = data?.totalPaid ?? 0;
+  const charged = data?.totalCharged ?? 0;
+  const remaining = Math.max(charged - paid, 0);
+  const overflow = Math.max(paid - charged, 0);
   const feeAmount = monthlyFee?.amount ?? 0;
-  // Header amounts display in the bucket's own currency — the single byCurrency key when present
-  // (a EUR enrollment under USD monthly fees), falling back to the bucket currency and then the expected fee's.
+  // Header amounts display in the bucket's own currency — the single
+  // byCurrency key when present (a EUR enrollment under USD monthly fees),
+  // falling back to the bucket currency and then the expected fee's.
   const bucketCurrencies = Object.keys(data?.byCurrency ?? {});
   const feeCurrency = (bucketCurrencies.length === 1 ? bucketCurrencies[0] : null)
     ?? data?.currency ?? monthlyFee?.currency ?? 'USD';
   const title = label ?? (month === OTHER ? 'Inscripción y otros' : MONTH_FULL[month]);
-  const hasPending = pendingOf(data) > 0.005;
-  const charged = data?.totalCharged ?? 0;
+
+  const pendingTotal = pendingOf(data);
+  const hasPending = pendingTotal > 0.005;
+  const [active, setActive] = useState<LinkActive>(null);
+  const links = bucketLinks(data, active);
 
   return (
     <div className={`border-b-4 border-[#B9BEC7] border-l-4 bg-[#FAFBFC] ${hasPending ? 'border-l-[#B42318]' : charged > 0 ? 'border-l-[#0F7A45]' : 'border-l-[#B9BEC7]'}`}>
-      <DebtHeader
-        title={title}
-        data={data}
-        fallbackCurrency={feeCurrency}
-        onAddPayment={onAddPayment}
-        emptyNote={month === OTHER
-          ? 'Sin deudas de inscripción u otros conceptos.'
-          : <>Sin cobro registrado — cuota esperada: <b>{fmt2(feeAmount)} {feeCurrency}</b></>}
-      />
-      {data ? (
-        <BucketBody data={data} onChanged={onChanged} onPay={onAddPayment} onCorrectPayment={onCorrectPayment}
-          emptyPaymentsText={month === OTHER ? 'Sin pagos registrados para estos conceptos.' : 'Sin pagos registrados este mes.'} />
+      <div className={`flex items-center gap-x-4 gap-y-1 px-3 py-2 border-b border-[#E4E6EB] flex-wrap ${hasPending ? 'bg-[#FFF6F4]' : charged > 0 ? 'bg-[#F1F8F3]' : ''}`}>
+        <span className="text-sm font-bold text-[#14181F] uppercase tracking-wide">{title}</span>
+        <StateChip pending={pendingTotal} charged={charged} />
+        {charged > 0 && (
+          <span className="text-xs text-[#6B7280]">{month === OTHER ? 'Total' : 'Cuota'} <b className="text-[#14181F] font-semibold">
+            {/* Debts in different currencies are never added together: one amount per currency. */}
+            {Object.keys(data?.byCurrency ?? {}).length > 1
+              ? Object.entries(data!.byCurrency!).map(([c, v]) => `${v.charged.toFixed(2)} ${c}`).join(' + ')
+              : `${charged.toFixed(2)} ${feeCurrency}`}
+          </b></span>
+        )}
+        {/* Row 2: paid (left) + add-payment button (right). */}
+        <div className="basis-full flex items-center gap-x-4 gap-y-1 flex-wrap">
+          {(data?.totalDiscount ?? 0) > 0 && (
+            <span className="text-xs text-[#0F7A45]">Descuento <b className="font-semibold">-{(data!.totalDiscount ?? 0).toFixed(2)} {feeCurrency}</b></span>
+          )}
+          {Object.keys(data?.byCurrency ?? {}).length > 1 ? (
+            <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">
+              {Object.entries(data!.byCurrency!).map(([c, v]) => `${v.paid.toFixed(2)} ${c}`).join(' + ')}
+            </b></span>
+          ) : (
+            <>
+              <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">{paid.toFixed(2)} {feeCurrency}</b></span>
+              {overflow > 0 && <span className="text-xs text-[#2F5EA8]">Excedente <b className="font-semibold">{overflow.toFixed(2)} {feeCurrency}</b></span>}
+            </>
+          )}
+          {charged === 0 && month !== OTHER && (
+            <span className="text-xs text-[#8A5A00]">Sin cobro registrado — cuota esperada: <b>{feeAmount.toFixed(2)} {feeCurrency}</b></span>
+          )}
+          {charged === 0 && month === OTHER && (
+            <span className="text-xs text-[#8A5A00]">Sin deudas de inscripción u otros conceptos.</span>
+          )}
+          <button
+            onClick={onAddPayment}
+            className="ml-auto flex items-center gap-1 text-xs font-semibold text-[#2F5EA8] hover:bg-[#DCE5F7] px-2 py-1 border border-[#B7C7E6]"
+          >
+            <Plus size={13} /> Agregar pago
+          </button>
+        </div>
+        {/* Row 3: the "Falta" chips, one per currency still owed. */}
+        {hasPending && (
+          <div className="basis-full flex items-center gap-x-4 gap-y-1 flex-wrap">
+            {Object.keys(data?.byCurrency ?? {}).length > 1
+              ? Object.entries(data!.byCurrency!).map(([c, v]) => {
+                  const r = Math.max(v.charged - v.paid, 0);
+                  return r > 0.005 ? <span key={c} className={MISSING_CLS}>Falta <b className="font-bold">{r.toFixed(2)} {c}</b></span> : null;
+                })
+              : remaining > 0 && <span className={MISSING_CLS}>Falta <b className="font-bold">{remaining.toFixed(2)} {feeCurrency}</b></span>}
+          </div>
+        )}
+      </div>
+      {data?.charges?.length ? (
+        <div className="border-b border-[#E4E6EB] bg-white">
+          <SubsectionLabel>Deudas</SubsectionLabel>
+          {(() => { const paidBy = chargePaidBy(data); return data.charges.map((c: any) => {
+            const net = Math.round((Number(c.amount) - Number(c.discountAmount ?? 0)) * 100) / 100;
+            const paid = Math.min(paidBy.get(c.id) ?? 0, net);
+            const pending = Math.max(net - paid, 0);
+            return (
+            <div key={c.id} tabIndex={0} {...hoverHandlers(setActive, 'debt', c.id)}
+              className={`px-3 py-1.5 text-xs border-b border-[#F0F1F4] last:border-b-0 transition-colors outline-none ${links.debt(c.id) === 'linked' ? 'bg-[#EAF1FC]' : pending > 0.005 ? 'bg-[#FFFBFA]' : ''} ${linkedCls(links.debt(c.id))}`}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span className="flex-1 basis-48 min-w-0 break-words">{c.description}</span>
+                <span className="tabular-nums text-[#6B7280]">
+                  {c.discountAmount > 0 ? `${Number(c.amount).toFixed(2)} −${Number(c.discountAmount).toFixed(2)} = ` : ''}
+                  <b className="font-semibold text-[#14181F]">{net.toFixed(2)} {c.currency}</b>
+                </span>
+                <span className="tabular-nums text-[#0F7A45] min-w-24 text-right">
+                  {paid > 0.005 ? `Pagado ${paid.toFixed(2)}` : ''}
+                </span>
+                <span className="tabular-nums text-[#B42318] font-bold min-w-24 text-right">
+                  {pending > 0.005 ? `Falta ${pending.toFixed(2)}` : ''}
+                </span>
+                <DeleteChargeButton charge={c} paid={paid} onChanged={onChanged} />
+              </div>
+              {c.type === 'item' && <ChargeDeliveries charge={c} onChanged={onChanged} />}
+            </div>
+            );
+          }); })()}
+        </div>
+      ) : null}
+      {data?.payments?.length ? (
+        <div>
+          <SubsectionLabel>Pagos registrados ({data.payments.length})</SubsectionLabel>
+          <div className="hidden @[800px]:flex items-stretch text-[10px] font-semibold text-[#8B909A] uppercase tracking-wide bg-[#EDEEF1] border-b border-[#DBDEE4]">
+            <div className="w-9 shrink-0 border-r border-[#DBDEE4] py-1.5" />
+            <div className="w-24 shrink-0 border-r border-[#DBDEE4] px-2.5 py-1.5">Fecha</div>
+            <div className="w-32 shrink-0 border-r border-[#DBDEE4] px-2.5 py-1.5">Método</div>
+            <div className="w-36 shrink-0 border-r border-[#DBDEE4] px-2.5 py-1.5">Monto</div>
+            <div className="w-44 shrink-0 border-r border-[#DBDEE4] px-2.5 py-1.5">Referencia / Banco o cuenta</div>
+            <div className="w-44 shrink-0 border-r border-[#DBDEE4] px-2.5 py-1.5">Registró</div>
+            <div className="flex-1 px-2.5 py-1.5">ID</div>
+          </div>
+          {data.payments.map((t, i) => (
+            <TransactionRow key={t.id} txn={t} index={i} onCorrect={(mode) => onCorrectPayment(t, mode)}
+              bucketChargeIds={new Set((data.charges ?? []).map((c: any) => c.id))}
+              link={links.pay(t.id)} hoverProps={hoverHandlers(setActive, 'payment', t.id)} />
+          ))}
+        </div>
       ) : (
         <p className="text-xs text-[#9CA3AF] py-3 px-3">{month === OTHER ? 'Sin pagos registrados para estos conceptos.' : 'Sin pagos registrados este mes.'}</p>
       )}
@@ -1139,6 +1073,7 @@ function PriorPeriodDetail({ group, onAddPayment, onCorrectPayment, onChanged }:
   const settled = groupPending <= 0.005;
   // A settled old debt is just context: collapsed by default so the pending debt is what the user sees.
   const [expanded, setExpanded] = useState(!settled);
+  const [active, setActive] = useState<LinkActive>(null);
   return (
     <div className={`border-b-4 border-[#B9BEC7] border-l-4 bg-[#FAFBFC] ${settled ? 'border-l-[#0F7A45]' : 'border-l-[#B42318]'}`}>
       <button
@@ -1151,17 +1086,84 @@ function PriorPeriodDetail({ group, onAddPayment, onCorrectPayment, onChanged }:
         <StateChip pending={groupPending} charged={groupCharged} />
         {!expanded && <span className="text-[10px] text-[#6B7280]">Ver detalle</span>}
       </button>
-      {expanded && [...ordered].sort((a, b) => Number(pendingOf(b.data) > 0.005) - Number(pendingOf(a.data) > 0.005)).map(({ key, data }) => (
+      {expanded && [...ordered].sort((a, b) => Number(pendingOf(b.data) > 0.005) - Number(pendingOf(a.data) > 0.005)).map(({ key, data }) => { const links = bucketLinks(data, active); return (
         <div key={key} className="border-b border-[#E4E6EB] last:border-b-0">
-          <DebtHeader
-            title={key === OTHER ? 'Otras deudas' : MONTH_FULL[key]}
-            data={data}
-            fallbackCurrency={data.currency ?? ''}
-            onAddPayment={() => onAddPayment(`p:${group.periodId}:${key}`)}
-          />
-          <BucketBody data={data} onChanged={onChanged} onPay={() => onAddPayment(`p:${group.periodId}:${key}`)} onCorrectPayment={onCorrectPayment} />
+          <div className="flex items-center gap-4 px-3 py-1.5 flex-wrap">
+            <span className="text-xs font-bold text-[#14181F] uppercase tracking-wide">
+              {key === OTHER ? 'Otras deudas' : MONTH_FULL[key]}
+            </span>
+            <StateChip pending={pendingOf(data)} charged={data.totalCharged ?? 0} />
+            {data.byCurrency && Object.keys(data.byCurrency).length > 1 ? (
+              <>
+                <span className="text-xs text-[#6B7280]">Cargado <b className="text-[#14181F] font-semibold">
+                  {Object.entries(data.byCurrency).map(([c, v]) => `${v.charged.toFixed(2)} ${c}`).join(' + ')}
+                </b></span>
+                <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">
+                  {Object.entries(data.byCurrency).map(([c, v]) => `${v.paid.toFixed(2)} ${c}`).join(' + ')}
+                </b></span>
+                {Object.entries(data.byCurrency).map(([c, v]) => {
+                  const r = Math.max(v.charged - v.paid, 0);
+                  return r > 0.005 ? <span key={c} className={MISSING_CLS}>Falta <b className="font-bold">{r.toFixed(2)} {c}</b></span> : null;
+                })}
+              </>
+            ) : (
+              <>
+                <span className="text-xs text-[#6B7280]">Cargado <b className="text-[#14181F] font-semibold">{(data.totalCharged ?? 0).toFixed(2)} {data.currency ?? ''}</b></span>
+                <span className="text-xs text-[#0F7A45]">Pagado <b className="font-semibold">{(data.totalPaid ?? 0).toFixed(2)} {data.currency ?? ''}</b></span>
+                {Math.max((data.totalCharged ?? 0) - (data.totalPaid ?? 0), 0) > 0 && (
+                  <span className={MISSING_CLS}>Falta <b className="font-bold">{((data.totalCharged ?? 0) - (data.totalPaid ?? 0)).toFixed(2)} {data.currency ?? ''}</b></span>
+                )}
+              </>
+            )}
+            <button
+              onClick={() => onAddPayment(`p:${group.periodId}:${key}`)}
+              className="ml-auto flex items-center gap-1 text-xs font-semibold text-[#2F5EA8] hover:bg-[#DCE5F7] px-2 py-1 border border-[#B7C7E6]"
+            >
+              <Plus size={13} /> Agregar pago
+            </button>
+          </div>
+          {data.charges?.length ? (
+            <div className="bg-white">
+              <SubsectionLabel>Deudas</SubsectionLabel>
+              {(() => { const paidBy = chargePaidBy(data); return data.charges.map((c: any) => {
+                const net = Math.round((Number(c.amount) - Number(c.discountAmount ?? 0)) * 100) / 100;
+                const paid = Math.min(paidBy.get(c.id) ?? 0, net);
+                const pending = Math.max(net - paid, 0);
+                return (
+                <div key={c.id} tabIndex={0} {...hoverHandlers(setActive, 'debt', c.id)}
+                  className={`px-3 py-1 text-xs border-b border-[#F0F1F4] last:border-b-0 transition-colors outline-none ${links.debt(c.id) === 'linked' ? 'bg-[#EAF1FC]' : ''} ${linkedCls(links.debt(c.id))}`}>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                    <span className="flex-1 basis-48 min-w-0 break-words">{c.description}</span>
+                    <span className="tabular-nums text-[#6B7280]">
+                      {c.discountAmount > 0 ? `${Number(c.amount).toFixed(2)} −${Number(c.discountAmount).toFixed(2)} = ` : ''}
+                      <b className="font-semibold text-[#14181F]">{net.toFixed(2)} {c.currency}</b>
+                    </span>
+                    <span className="tabular-nums text-[#0F7A45] min-w-24 text-right">
+                      {paid > 0.005 ? `Pagado ${paid.toFixed(2)}` : ''}
+                    </span>
+                    <span className="tabular-nums text-[#B42318] font-bold min-w-24 text-right">
+                      {pending > 0.005 ? `Falta ${pending.toFixed(2)}` : ''}
+                    </span>
+                    <DeleteChargeButton charge={c} paid={paid} onChanged={onChanged} />
+                  </div>
+                  {c.type === 'item' && <ChargeDeliveries charge={c} onChanged={onChanged} />}
+                </div>
+                );
+              }); })()}
+            </div>
+          ) : null}
+          {data.payments?.length ? (
+            <div>
+              <SubsectionLabel>Pagos registrados ({data.payments.length})</SubsectionLabel>
+              {data.payments.map((t: any, i: number) => (
+                <TransactionRow key={t.id} txn={t} index={i} onCorrect={(mode) => onCorrectPayment(t, mode)}
+                  bucketChargeIds={new Set((data.charges ?? []).map((c: any) => c.id))}
+                  link={links.pay(t.id)} hoverProps={hoverHandlers(setActive, 'payment', t.id)} />
+              ))}
+            </div>
+          ) : null}
         </div>
-      ))}
+      ); })}
     </div>
   );
 }
@@ -1343,7 +1345,6 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
   const [applyOpen, setApplyOpen] = useState(() => !!(prefill as any).scope && (prefill as any).scope !== 'auto');
   const [noteOpen, setNoteOpen] = useState(false);
   const amountRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { const t = setTimeout(() => amountRef.current?.focus(), 50); return () => clearTimeout(t); }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKey);
@@ -1670,12 +1671,12 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
         <div className="grid grid-cols-[minmax(0,1fr)] auto-rows-max content-start gap-[18px] px-6 pt-1 pb-5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
           {/* Estudiante */}
           <div className="grid gap-1.5">
-            <label htmlFor="pm-student" className={pmLabel}>Estudiante</label>
-            <div className="relative flex items-center gap-3 px-3.5 py-2.5 bg-[#F5F7FA] border border-[#DFE4EC] rounded-xl hover:border-[#C4CCD9] focus-within:ring-2 focus-within:ring-[#2F5EA8] focus-within:ring-offset-2">
-              <span aria-hidden className="grid place-items-center shrink-0 w-[38px] h-[38px] rounded-full bg-[#E8EEFC] text-[#1F4FD8] text-sm font-bold">{initials}</span>
+            <label htmlFor="pm-student" className={`${pmLabel} uppercase tracking-wide text-[#1E4478]`}>Pago a nombre de</label>
+            <div className={`relative flex items-center gap-3 px-3.5 py-3 rounded-xl border-2 ${selectedStudent ? 'border-[#2F5EA8] bg-[#EEF3FC] shadow-[0_0_0_3px_rgba(47,94,168,0.18)]' : 'border-[#DFE4EC] bg-[#F5F7FA]'} hover:border-[#2F5EA8] focus-within:ring-2 focus-within:ring-[#2F5EA8] focus-within:ring-offset-2`}>
+              <span aria-hidden className="grid place-items-center shrink-0 w-11 h-11 rounded-full bg-[#2F5EA8] text-white text-base font-bold">{initials}</span>
               <span className="grid flex-1 min-w-0">
-                <span className="font-semibold truncate">{selectedStudent ? studentName : 'Seleccionar estudiante'}</span>
-                {studentMeta && <span className="text-[13px] text-[#5D687B]">{studentMeta}</span>}
+                <span className="text-lg font-extrabold leading-tight text-[#1E4478] truncate">{selectedStudent ? studentName : 'Seleccionar estudiante'}</span>
+                {studentMeta && <span className="text-sm font-semibold text-[#2F5EA8]">{studentMeta}</span>}
               </span>
               <ChevronDown size={16} className="text-[#5D687B]" />
               {/* Native select stretched over the card: keeps native a11y and mobile pickers */}
@@ -1685,6 +1686,14 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
                 {students.map(s => <option key={s.inscriptionId} value={s.inscriptionId}>{s.rosterNumber != null ? `${s.rosterNumber}. ` : ''}{s.name}</option>)}
               </select>
             </div>
+          </div>
+
+          {/* Fecha primero: con la fecha se calcula la conversión; Enter pasa al monto */}
+          <div className="grid gap-1.5">
+            <span className={pmLabel}>Fecha del pago</span>
+            <DmyDateInput value={form.paymentDate} max={todayStr} autoFocus
+              onChange={v => setForm(f => ({ ...f, paymentDate: v }))}
+              onEnter={() => amountRef.current?.focus()} />
           </div>
 
           {/* Monto: lo principal de la pantalla */}
@@ -1700,6 +1709,7 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
                     const next = cleaned.match(/^\d*\.?\d{0,2}/)?.[0] ?? '';
                     setForm(f => ({ ...f, amount: next }));
                   }}
+                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('pm-method')?.focus(); } }}
                   className="flex-1 w-0 min-w-0 p-0 border-0 bg-transparent text-[30px] font-bold tracking-tight tabular-nums placeholder:text-[#B3BCCB] focus:outline-none" />
                 <div className="relative shrink-0">
                   <select aria-label="Moneda" value={form.currency} onChange={set('currency')}
@@ -1889,8 +1899,8 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
             </div>
           )}
 
-          {/* Método de pago y banco, lado a lado */}
-          <div className={`grid gap-3 ${def.bank ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)]'}`}>
+          {/* Método de pago y referencia, lado a lado; luego el banco */}
+          <div className={`grid gap-3 ${def.referenceLast4 ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)]'}`}>
             <div className="grid gap-1.5 min-w-0">
               <label htmlFor="pm-method" className={pmLabel}>Método de pago</label>
               <div className="relative">
@@ -1899,33 +1909,6 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
                 </select>
                 <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
               </div>
-            </div>
-            {def.bank && (
-              <div className="grid gap-1.5 min-w-0">
-                <label htmlFor="pm-bank" className={pmLabel}>Banco</label>
-                <div className="relative">
-                  <select id="pm-bank" value={form.bank} onChange={set('bank')} required className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
-                    <option value="">Seleccionar…</option>
-                    {banks.map(b => <option key={b.id} value={b.shortName}>{b.code} — {b.shortName}</option>)}
-                  </select>
-                  <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {def.account && (
-            <div className="grid gap-1.5">
-              <label htmlFor="pm-account" className={pmLabel}>{def.accountLabel ?? 'Usuario o cuenta'}</label>
-              <input id="pm-account" type="text" value={form.account} onChange={set('account')} required
-                placeholder="Quién realizó el pago" className={pmInput} />
-            </div>
-          )}
-
-          <div className={`grid gap-3 ${def.referenceLast4 ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)]'}`}>
-            <div className="grid gap-1.5 min-w-0">
-              <span className={pmLabel}>Fecha del pago</span>
-              <DmyDateInput value={form.paymentDate} max={todayStr} onChange={v => setForm(f => ({ ...f, paymentDate: v }))} />
             </div>
             {def.referenceLast4 && (
               <div className="grid gap-1.5 min-w-0">
@@ -1936,6 +1919,27 @@ function AddPaymentModal({ students, months, prefill, monthlyFee, usdAtPar, scho
               </div>
             )}
           </div>
+
+          {def.bank && (
+            <div className="grid gap-1.5">
+              <label htmlFor="pm-bank" className={pmLabel}>Banco</label>
+              <div className="relative">
+                <select id="pm-bank" value={form.bank} onChange={set('bank')} required className={`${pmInput} appearance-none pr-10 cursor-pointer`}>
+                  <option value="">Seleccionar…</option>
+                  {banks.map(b => <option key={b.id} value={b.shortName}>{b.code} — {b.shortName}</option>)}
+                </select>
+                <ChevronDown size={16} className="absolute top-1/2 right-3.5 -translate-y-1/2 text-[#5D687B] pointer-events-none" />
+              </div>
+            </div>
+          )}
+
+          {def.account && (
+            <div className="grid gap-1.5">
+              <label htmlFor="pm-account" className={pmLabel}>{def.accountLabel ?? 'Usuario o cuenta'}</label>
+              <input id="pm-account" type="text" value={form.account} onChange={set('account')} required
+                placeholder="Quién realizó el pago" className={pmInput} />
+            </div>
+          )}
 
           {def.referenceOptional && (
             <div className="grid gap-1.5">
