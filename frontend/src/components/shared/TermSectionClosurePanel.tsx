@@ -13,6 +13,7 @@ interface TermSection {
 interface StructureSection {
   id: number;
   name: string;
+  isMateriaPendiente?: boolean;
 }
 
 // The structure API returns PeriodGrade[] with nested grade + sections
@@ -126,7 +127,7 @@ const TermSectionClosurePanel: React.FC<TermSectionClosurePanelProps> = ({
 
   const sectionsData = sortedStructure.flatMap(pg =>
     (pg.sections || [])
-      .filter(s => !s.name.toLowerCase().includes('materia pendiente'))
+      .filter(s => !s.isMateriaPendiente && !s.name.toLowerCase().includes('materia pendiente'))
       .sort((a, b) => a.name.localeCompare(b.name, 'es'))
       .map(section => ({
         key: `${pg.gradeId}-${section.id}`,

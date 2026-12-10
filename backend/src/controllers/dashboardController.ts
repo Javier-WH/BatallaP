@@ -307,12 +307,17 @@ const buildAcademicSnapshot = async (schoolPeriodId?: number, isPrivileged = fal
     // Enrolled (non-withdrawn) students per subject + current section — the
     // denominator for grade coverage: each enrolled student is expected to
     // receive one qualification per evaluation plan.
+    // Sections are shared across grades (A, B, U...) and so are subjects, so the
+    // count must be per grade too or every year's students pile up in one denominator.
+    // Subjects flagged "no cursada" (repeaters who already passed them) expect no grades.
     InscriptionSubject.findAll({
       attributes: [
         'subjectId',
+        [col('inscription.gradeId'), 'gradeId'],
         [col('inscription.sectionId'), 'sectionId'],
         [fn('COUNT', literal('*')), 'studentCount']
       ],
+      where: { notTaken: false },
       include: [
         {
           model: Inscription,
@@ -322,7 +327,7 @@ const buildAcademicSnapshot = async (schoolPeriodId?: number, isPrivileged = fal
           where: { schoolPeriodId: viewPeriod.id, withdrawnAt: null }
         }
       ],
-      group: ['InscriptionSubject.subjectId', 'inscription.sectionId'],
+      group: ['InscriptionSubject.subjectId', 'inscription.gradeId', 'inscription.sectionId'],
       raw: true
     })
   ]);
@@ -340,6 +345,7 @@ const buildAcademicSnapshot = async (schoolPeriodId?: number, isPrivileged = fal
   }[];
   const enrolledCounts = enrolledCountsRaw as unknown as {
     subjectId: number;
+    gradeId: number;
     sectionId: number;
     studentCount: number;
   }[];
@@ -356,7 +362,7 @@ const buildAcademicSnapshot = async (schoolPeriodId?: number, isPrivileged = fal
 
   const enrolledMap = new Map<string, number>();
   enrolledCounts.forEach(record => {
-    enrolledMap.set(`${record.subjectId}:${record.sectionId}`, Number(record.studentCount) || 0);
+    enrolledMap.set(`${record.gradeId}:${record.subjectId}:${record.sectionId}`, Number(record.studentCount) || 0);
   });
 
   const qualificationMap = new Map<string, number>();
@@ -549,7 +555,7 @@ const buildAcademicSnapshot = async (schoolPeriodId?: number, isPrivileged = fal
       : 0;
     // Grades coverage: loaded qualifications over the expected matrix
     // (plans × enrolled, non-withdrawn students).
-    const enrolledCount = enrolledMap.get(`${subject.id}:${assignment.sectionId}`) ?? 0;
+    const enrolledCount = enrolledMap.get(`${periodGrade?.gradeId}:${subject.id}:${assignment.sectionId}`) ?? 0;
     const expectedGrades = planCount * enrolledCount;
     let gradesPct = expectedGrades > 0
       ? Math.min(100, Math.round((qualCount * 100) / expectedGrades))

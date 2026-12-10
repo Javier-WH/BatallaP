@@ -35,6 +35,7 @@ interface Term {
 interface Section {
   id: number;
   name: string;
+  isMateriaPendiente?: boolean;
 }
 
 interface Grade {
@@ -586,9 +587,10 @@ const CourseCouncil: React.FC = () => {
 
       if (period) {
         setTerms(termsRes.data.sort((a: Term, b: Term) => a.order - b.order));
-        setStructure(structureRes.data.sort((a: PeriodGradeStructure, b: PeriodGradeStructure) =>
-          (a.grade.order || 0) - (b.grade.order || 0)
-        ));
+        // Materia Pendiente sections have their own dedicated views: no council, no bulk actions here.
+        setStructure(structureRes.data
+          .map((pg: PeriodGradeStructure) => ({ ...pg, sections: (pg.sections || []).filter(sec => !sec.isMateriaPendiente) }))
+          .sort((a: PeriodGradeStructure, b: PeriodGradeStructure) => (a.grade.order || 0) - (b.grade.order || 0)));
       } else {
         setTerms([]);
         setStructure([]);
