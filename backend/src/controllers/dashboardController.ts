@@ -27,6 +27,7 @@ import InscriptionSubject from '@/models/InscriptionSubject';
 import PendingSubject from '@/models/PendingSubject';
 import PendingSubjectEncounter from '@/models/PendingSubjectEncounter';
 import { PeriodClosureService } from '@/services/periodClosureService';
+import { resolveActiveGroupSubjectIds } from '@/services/subjectGroupService';
 
 interface TeacherAssignmentWithRelations extends TeacherAssignment {
   teacher?: Person;
@@ -364,6 +365,39 @@ const buildAcademicSnapshot = async (schoolPeriodId?: number, isPrivileged = fal
   enrolledCounts.forEach(record => {
     enrolledMap.set(`${record.gradeId}:${record.subjectId}:${record.sectionId}`, Number(record.studentCount) || 0);
   });
+
+  // Group subjects (one per group per term): every student holds a row for each subject of the group
+  // but takes only ONE per lapso, so the expected grades count only the students who chose that subject.
+  const groupRows = await InscriptionSubject.findAll({
+    attributes: ['inscriptionId', 'subjectId'],
+    where: { notTaken: false },
+    include: [
+      { model: Inscription, as: 'inscription', attributes: ['gradeId', 'sectionId'], required: true, where: { schoolPeriodId: viewPeriod.id, withdrawnAt: null } },
+      { model: Subject, as: 'subject', attributes: ['subjectGroupId'], required: true, where: { subjectGroupId: { [Op.ne]: null } } },
+    ],
+    raw: true,
+  }) as unknown as Record<string, any>[];
+  if (groupRows.length > 0) {
+    const inscriptionsByGroup = new Map<number, Set<number>>();
+    groupRows.forEach(r => {
+      const groupId = Number(r['subject.subjectGroupId']);
+      if (!inscriptionsByGroup.has(groupId)) inscriptionsByGroup.set(groupId, new Set());
+      inscriptionsByGroup.get(groupId)!.add(Number(r.inscriptionId));
+    });
+    const activeSubjectOf = new Map<number, Map<number, number>>();
+    for (const [groupId, ids] of inscriptionsByGroup) {
+      activeSubjectOf.set(groupId, await resolveActiveGroupSubjectIds([...ids], groupId, activeTermId));
+    }
+    const groupCounts = new Map<string, number>();
+    groupRows.forEach(r => {
+      const key = `${r['inscription.gradeId']}:${r.subjectId}:${r['inscription.sectionId']}`;
+      if (!groupCounts.has(key)) groupCounts.set(key, 0);
+      if (activeSubjectOf.get(Number(r['subject.subjectGroupId']))?.get(Number(r.inscriptionId)) === Number(r.subjectId)) {
+        groupCounts.set(key, groupCounts.get(key)! + 1);
+      }
+    });
+    groupCounts.forEach((count, key) => enrolledMap.set(key, count));
+  }
 
   const qualificationMap = new Map<string, number>();
   qualificationCounts.forEach(record => {
