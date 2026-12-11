@@ -2155,6 +2155,40 @@ export const exportPlanningExcel = async (req: Request, res: Response) => {
   }
 };
 
+
+/**
+ * Group subjects enroll the student in EVERY subject of the group, but he only
+ * takes one per lapso. Keeps just the inscriptions whose resolved subject for the
+ * exported term is this one — the same rule the grade views apply — so the sheet
+ * never lists students of the group's other subjects. Without a term filter the
+ * period's active lapso decides; with neither, resolution falls back to the
+ * enrollment holding qualifications.
+ */
+const filterGroupSubjectRoster = async (
+  inscriptions: any[],
+  subject: any,
+  schoolPeriodId: number,
+  termId: number | null,
+) => {
+  const groupId = subject?.subjectGroupId;
+  if (groupId == null || inscriptions.length === 0) return;
+  let resolutionTermId = termId;
+  if (resolutionTermId == null) {
+    const activeTerm = await Term.findOne({
+      where: { schoolPeriodId, isActive: true },
+      attributes: ['id'],
+    });
+    resolutionTermId = activeTerm ? Number(activeTerm.getDataValue('id')) : null;
+  }
+  const resolved = await resolveActiveGroupSubjectIds(
+    inscriptions.map(ins => ins.id),
+    groupId,
+    resolutionTermId,
+  );
+  const kept = inscriptions.filter(ins => resolved.get(ins.id) === subject.id);
+  inscriptions.splice(0, inscriptions.length, ...kept);
+};
+
 export const exportGradesExcelOficial = async (req: Request, res: Response) => {
   try {
     const { assignmentId } = req.params;
@@ -2260,6 +2294,13 @@ export const exportGradesExcelOficial = async (req: Request, res: Response) => {
         [{ model: Person, as: 'student' }, 'document', 'ASC']
       ]
     });
+
+    await filterGroupSubjectRoster(
+      inscriptions as any[],
+      (assignment as any).periodGradeSubject.subject,
+      pg.schoolPeriodId,
+      termId,
+    );
 
     // Sort students canonically: document type → document number → lastName → firstName
     sortInscriptions(inscriptions as any[]);
@@ -2838,6 +2879,13 @@ export const exportGradesExcel = async (req: Request, res: Response) => {
         [{ model: Person, as: 'student' }, 'firstName', 'ASC']
       ]
     });
+
+    await filterGroupSubjectRoster(
+      inscriptions as any[],
+      (assignment as any).periodGradeSubject.subject,
+      pg.schoolPeriodId,
+      termId,
+    );
 
     // Sort students canonically: document type → document number → lastName → firstName
     sortInscriptions(inscriptions as any[]);
