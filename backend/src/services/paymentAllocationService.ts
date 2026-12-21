@@ -127,6 +127,53 @@ export async function distributePayment(
   target: AllocationTarget,
   options: {
     transaction?: Transaction;
+    units?: number;
+    keepExisting?: boolean;
+    noExcess?: boolean;
+    excludePaymentIds?: number[];
+    out?: { leftover: number };
+  } = {}
+): Promise<AllocationPart[]> {
+  if (target.kind === 'auto' || options.noExcess) return distributeCore(payment, target, options);
+  // A chosen scope only settles its own debts: once none is left, the rest of the money flows on in automatic order.
+  const scoped = { leftover: 0 };
+  const parts = await distributeCore(payment, target, { ...options, noExcess: true, out: scoped });
+  if (scoped.leftover <= EPS) return parts;
+  const { transaction, excludePaymentIds } = options;
+  const spilled = await distributeCore(payment, { kind: 'auto' }, {
+    transaction, excludePaymentIds, units: scoped.leftover, keepExisting: true,
+  });
+  if (spilled.length > 0) {
+    const merged = new Map<number, AllocationPart>();
+    for (const part of [...parts, ...spilled]) {
+      const prev = merged.get(part.chargeId);
+      if (prev) {
+        prev.amount = round2(prev.amount + part.amount);
+        prev.amountVES = round2(prev.amountVES + part.amountVES);
+        prev.bonus = round2(prev.bonus + part.bonus);
+      } else merged.set(part.chargeId, { ...part });
+    }
+    return [...merged.values()];
+  }
+  // No automatic debt either: keep the remainder as an excess on the chosen scope, as before.
+  const parked = await distributeCore(payment, target, { transaction, excludePaymentIds, units: scoped.leftover, keepExisting: true });
+  const merged = new Map<number, AllocationPart>();
+  for (const part of [...parts, ...parked]) {
+    const prev = merged.get(part.chargeId);
+    if (prev) {
+      prev.amount = round2(prev.amount + part.amount);
+      prev.amountVES = round2(prev.amountVES + part.amountVES);
+      prev.bonus = round2(prev.bonus + part.bonus);
+    } else merged.set(part.chargeId, { ...part });
+  }
+  return [...merged.values()];
+}
+
+async function distributeCore(
+  payment: Payment,
+  target: AllocationTarget,
+  options: {
+    transaction?: Transaction;
     /** Place only this many payment units (default: the whole payment). */
     units?: number;
     /** Count the payment's existing allocations as already placed and add to them. */

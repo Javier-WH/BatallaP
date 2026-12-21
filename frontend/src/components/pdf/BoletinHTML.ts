@@ -136,7 +136,7 @@ const buildStudentSheet = (
   // Build grade rows
   const rows = student.subjects.map((subj, idx) => {
     const isEven = idx % 2 === 1;
-    const subjName = escapeHtml(subj.name);
+    const subjName = escapeHtml((subj.name || '').toLocaleUpperCase('es'));
     const teacher = escapeHtml(subj.teacherName || '');
     const usesLiteral = subj.usesLiteralGrades || false;
 

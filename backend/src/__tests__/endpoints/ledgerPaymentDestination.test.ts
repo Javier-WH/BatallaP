@@ -52,6 +52,26 @@ describe('Ledger: item payments, payment destination and multi-item debts', () =
     expect(byCharge.has(matricula.id)).toBe(false);
   });
 
+  it('scope item: money beyond the pending items flows on to the automatic order instead of parking as excess', async () => {
+    const { matricula, c1, c2 } = await setupDebts();
+    const res = await pay({ scope: 'item', amount: 50 }).expect(201);
+    const allocs = await PaymentAllocation.findAll({ where: { paymentId: res.body.id } });
+    const byCharge = new Map(allocs.map(a => [a.chargeId, Number(a.amount)]));
+    expect(byCharge.get(c1.id)).toBeCloseTo(10, 2);
+    expect(byCharge.get(c2.id)).toBeCloseTo(15, 2);
+    expect(byCharge.get(matricula.id)).toBeCloseTo(25, 2);
+  });
+
+  it('scope item: when nothing else is owed either, the remainder stays as an excess on the items', async () => {
+    const { c1, c2 } = await setupDebts();
+    await Charge.destroy({ where: { type: 'matricula', inscriptionId } });
+    const res = await pay({ scope: 'item', amount: 40 }).expect(201);
+    const allocs = await PaymentAllocation.findAll({ where: { paymentId: res.body.id } });
+    const byCharge = new Map(allocs.map(a => [a.chargeId, Number(a.amount)]));
+    expect(byCharge.get(c1.id)).toBeCloseTo(10, 2);
+    expect(byCharge.get(c2.id)).toBeCloseTo(30, 2);
+  });
+
   it('scope item without chargeId is rejected when no item is pending', async () => {
     await mkCharge({ type: 'matricula', description: 'Matrícula', amount: 55 });
     const res = await pay({ scope: 'item', amount: 10 }).expect(400);
