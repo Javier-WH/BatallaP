@@ -3062,9 +3062,14 @@ export const getGeneralAverages = async (req: Request, res: Response) => {
     // Sort students canonically: document type → document number → lastName → firstName → grade → section
     sortInscriptions(inscriptions as any[]);
 
-    // Exclude "MATERIA PENDIENTE" sections — those are not regular grades
+    // Only the students currently attending a regular grade of THIS period: withdrawn students
+    // and the Materia Pendiente inscriptions (a previous year's subjects, a second row for the
+    // same person) have no general average here.
     const regularInscriptions = inscriptions.filter((ins: any) =>
       !ins.section?.isMateriaPendiente
+      && ins.escolaridad !== 'materia_pendiente'
+      && !ins.withdrawnAt
+      && ins.sectionId != null
     );
 
     const students = regularInscriptions.map((ins: any) => {

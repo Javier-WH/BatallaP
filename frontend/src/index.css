@@ -1542,6 +1542,8 @@ input[type=number] {
 
   .control-estudios-responsive .ce-averages-page .ag-theme-quartz {
     width: 100%;
+    flex: none !important;
+    height: 70vh !important;
     min-height: 520px !important;
   }
 
